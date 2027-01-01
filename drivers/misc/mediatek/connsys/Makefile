@@ -12,3 +12,4 @@ connsys-y += wmt_detect.o
 connsys-y += stpwmt.o
 connsys-y += stp_chrdevs.o
 connsys-y += mtk_connsys_wlan.o
+connsys-y += mtk_connsys_bt.o

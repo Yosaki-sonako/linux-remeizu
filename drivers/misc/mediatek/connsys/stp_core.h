@@ -82,6 +82,7 @@ struct stp_parser {
 struct stp_engine {
 	u8 *tx_buf;
 	size_t tx_len;
+	size_t tx_sent;
 	spinlock_t tx_lock;
 	bool barrier;
 	bool mand_mode;

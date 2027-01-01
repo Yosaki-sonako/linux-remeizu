@@ -5,7 +5,11 @@
  */
 
 #include <linux/clk-provider.h>
+#include <linux/io.h>
+#include <linux/of.h>
+#include <linux/of_address.h>
 #include <linux/platform_device.h>
+#include <linux/spinlock.h>
 
 #include "clk-gate.h"
 #include "clk-mtk.h"
@@ -13,6 +17,124 @@
 
 #include <dt-bindings/clock/mediatek,mt6755-clk.h>
 #include <dt-bindings/reset/mt6755-resets.h>
+
+/*
+ * CPU cluster clock muxes in INFRACFG_AO TOP_CKMUXSEL (+0x00):
+ *   bits [5:4] : BIG cluster (CLK_INFRA_CA53SEL_L)
+ *   bits [9:8] : LITTLE cluster (CLK_INFRA_CA53SEL_LL)
+ *   values: 0=clk26m, 1=armpll, 2=mainpll, 3=univpll
+ * Switching either cluster to mainpll/univpll requires setting
+ * TOPCKGEN CLK_MISC_CFG_0 (+0x104) bits [5:4] = 0x3 beforehand and
+ * clearing them only when both clusters are back on clk26m/armpll.
+ */
+#define MT6755_TOP_CKMUXSEL	0x00
+#define MT6755_CLK_MISC_CFG_0	0x104
+#define MT6755_MISC_MAINPLL_EN	(0x3u << 4)
+
+static DEFINE_SPINLOCK(mt6755_cpu_mux_lock);
+
+struct mt6755_cpu_mux {
+	struct clk_hw hw;
+	void __iomem *infra_base;
+	void __iomem *topck_base;
+	u8 shift;
+};
+
+static inline struct mt6755_cpu_mux *to_mt6755_cpu_mux(struct clk_hw *hw)
+{
+	return container_of(hw, struct mt6755_cpu_mux, hw);
+}
+
+static u8 mt6755_cpu_mux_get_parent(struct clk_hw *hw)
+{
+	struct mt6755_cpu_mux *mux = to_mt6755_cpu_mux(hw);
+	u32 val = readl(mux->infra_base + MT6755_TOP_CKMUXSEL);
+
+	return (val >> mux->shift) & 0x3;
+}
+
+static int mt6755_cpu_mux_set_parent(struct clk_hw *hw, u8 index)
+{
+	struct mt6755_cpu_mux *mux = to_mt6755_cpu_mux(hw);
+	unsigned long flags;
+	u32 val, misc, big_sel, ll_sel;
+
+	if (index > 3)
+		return -EINVAL;
+
+	spin_lock_irqsave(&mt6755_cpu_mux_lock, flags);
+
+	if ((index == 2 || index == 3) && mux->topck_base) {
+		misc = readl(mux->topck_base + MT6755_CLK_MISC_CFG_0);
+		writel(misc | MT6755_MISC_MAINPLL_EN,
+		       mux->topck_base + MT6755_CLK_MISC_CFG_0);
+		readl(mux->topck_base + MT6755_CLK_MISC_CFG_0);
+	}
+
+	val = readl(mux->infra_base + MT6755_TOP_CKMUXSEL);
+	val = (val & ~(0x3u << mux->shift)) | ((u32)index << mux->shift);
+	writel(val, mux->infra_base + MT6755_TOP_CKMUXSEL);
+	val = readl(mux->infra_base + MT6755_TOP_CKMUXSEL);
+
+	big_sel = (val >> 4) & 0x3;
+	ll_sel = (val >> 8) & 0x3;
+	if (big_sel < 2 && ll_sel < 2 && mux->topck_base) {
+		misc = readl(mux->topck_base + MT6755_CLK_MISC_CFG_0);
+		writel(misc & ~MT6755_MISC_MAINPLL_EN,
+		       mux->topck_base + MT6755_CLK_MISC_CFG_0);
+		readl(mux->topck_base + MT6755_CLK_MISC_CFG_0);
+	}
+
+	spin_unlock_irqrestore(&mt6755_cpu_mux_lock, flags);
+	return 0;
+}
+
+static const struct clk_ops mt6755_cpu_mux_ops = {
+	.determine_rate = __clk_mux_determine_rate_closest,
+	.get_parent = mt6755_cpu_mux_get_parent,
+	.set_parent = mt6755_cpu_mux_set_parent,
+};
+
+static const char *const mt6755_ca53_ll_parents[] = {
+	"clk26m", "armspll", "mainpll", "univpll"
+};
+
+static const char *const mt6755_ca53_l_parents[] = {
+	"clk26m", "armbpll", "mainpll", "univpll"
+};
+
+static struct clk_hw *mt6755_register_cpu_mux(struct device *dev,
+					      void __iomem *infra_base,
+					      void __iomem *topck_base,
+					      const char *name,
+					      const char *const *parents,
+					      u8 shift)
+{
+	struct mt6755_cpu_mux *mux;
+	struct clk_init_data init = {
+		.name = name,
+		.ops = &mt6755_cpu_mux_ops,
+		.parent_names = parents,
+		.num_parents = 4,
+		.flags = CLK_SET_RATE_PARENT | CLK_IS_CRITICAL | CLK_GET_RATE_NOCACHE,
+	};
+	int ret;
+
+	mux = devm_kzalloc(dev, sizeof(*mux), GFP_KERNEL);
+	if (!mux)
+		return ERR_PTR(-ENOMEM);
+
+	mux->infra_base = infra_base;
+	mux->topck_base = topck_base;
+	mux->shift = shift;
+	mux->hw.init = &init;
+
+	ret = devm_clk_hw_register(dev, &mux->hw);
+	if (ret)
+		return ERR_PTR(ret);
+
+	return &mux->hw;
+}
 
 static const struct mtk_gate_regs infra0_cg_regs = {
 	.set_ofs = 0x80,
@@ -161,6 +283,9 @@ static const struct mtk_clk_rst_desc mt6755_infra_rst_desc = {
 static int mt6755_infrasys_probe(struct platform_device *pdev)
 {
 	struct clk_hw_onecell_data *data;
+	struct device_node *topck_np;
+	void __iomem *infra_base, *topck_base = NULL;
+	struct clk_hw *hw;
 	int ret;
 
 	ret = mtk_register_reset_controller_with_dev(&pdev->dev,
@@ -177,6 +302,26 @@ static int mt6755_infrasys_probe(struct platform_device *pdev)
 				     infra_gates, ARRAY_SIZE(infra_gates), data);
 	if (ret)
 		goto free_data;
+
+	infra_base = of_iomap(pdev->dev.of_node, 0);
+	topck_np = of_find_compatible_node(NULL, NULL, "mediatek,mt6755-topckgen");
+	if (topck_np) {
+		topck_base = of_iomap(topck_np, 0);
+		of_node_put(topck_np);
+	}
+	if (infra_base) {
+		hw = mt6755_register_cpu_mux(&pdev->dev, infra_base, topck_base,
+					     "infra_ca53sel_ll",
+					     mt6755_ca53_ll_parents, 8);
+		if (!IS_ERR(hw))
+			data->hws[CLK_INFRA_CA53SEL_LL] = hw;
+
+		hw = mt6755_register_cpu_mux(&pdev->dev, infra_base, topck_base,
+					     "infra_ca53sel_l",
+					     mt6755_ca53_l_parents, 4);
+		if (!IS_ERR(hw))
+			data->hws[CLK_INFRA_CA53SEL_L] = hw;
+	}
 
 	ret = devm_add_action_or_reset(&pdev->dev, mt6755_infrasys_unregister, data);
 	if (ret)

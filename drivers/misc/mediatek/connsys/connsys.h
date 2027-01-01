@@ -119,6 +119,7 @@ struct connsys_dev {
 	bool launcher_dead;
 	bool coredump;
 	bool wlan_ready;
+	bool bt_ready;
 	unsigned int timeout_ms;
 
 	struct work_struct reset_work;
@@ -229,5 +230,10 @@ struct net_device *connsys_wlan_netdev(struct connsys_dev *cd);
 int connsys_wlan_set_p2p_mode(struct net_device *ndev, bool enable, bool ap);
 void connsys_wlan_set_debug_level(unsigned int level);
 void connsys_wlan_rx(struct connsys_dev *cd);
+
+/* mtk_connsys_bt.c */
+int connsys_bt_init(struct connsys_dev *cd);
+void connsys_bt_exit(struct connsys_dev *cd);
+bool connsys_bt_rx(struct connsys_dev *cd, const u8 *data, size_t len);
 
 #endif /* _MTK_CONNSYS_H */

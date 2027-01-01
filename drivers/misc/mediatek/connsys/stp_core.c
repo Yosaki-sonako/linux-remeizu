@@ -61,18 +61,20 @@ static int stp_flush_locked(struct connsys_dev *cd, struct stp_engine *stp)
 	size_t off;
 	int ret;
 
-	if (!stp->tx_len || stp->barrier)
+	if (stp->tx_sent >= stp->tx_len || stp->barrier)
 		return 0;
 
-	for (off = 0; off < stp->tx_len;) {
+	for (off = stp->tx_sent; off < stp->tx_len;) {
 		size_t chunk = min_t(size_t, stp->tx_len - off, 64);
 
 		ret = connsys_btif_tx(cd, stp->tx_buf + off, chunk);
-		if (ret)
+		if (ret) {
+			stp->tx_sent = off;
 			return ret;
+		}
 		off += chunk;
 	}
-	stp->tx_len = 0;
+	stp->tx_sent = stp->tx_len;
 
 	return 0;
 }
@@ -112,16 +114,19 @@ static void stp_retry_work(struct work_struct *work)
 			dev_err(cd->dev, "STP link stalled, resetting\n");
 			stp->retries = 0;
 			stp->inflight = 0;
+			stp->tx_len = 0;
+			stp->tx_sent = 0;
 			stp->seq = 0;
 			stp->ack = 7;
 			stp->rx_ack = 7;
+		} else {
+			dev_warn_ratelimited(cd->dev,
+					     "STP timeout, replaying %u frame(s)\n",
+					     stp->inflight);
+			stp->tx_sent = 0;
+			stp_flush_locked(cd, stp);
+			mod_timer(&stp->timer, jiffies + STP_TX_TIMEOUT);
 		}
-		dev_warn_ratelimited(cd->dev,
-				     "STP timeout, replaying %u frame(s)\n",
-				     stp->inflight);
-		stp->tx_len = 0;
-		stp_flush_locked(cd, stp);
-		mod_timer(&stp->timer, jiffies + STP_TX_TIMEOUT);
 	}
 	spin_unlock_irqrestore(&stp->tx_lock, flags);
 }
@@ -236,6 +241,7 @@ void connsys_stp_set_mand(struct connsys_dev *cd, bool on)
 	stp->inflight = 0;
 	stp->retries = 0;
 	stp->tx_len = 0;
+	stp->tx_sent = 0;
 	timer_delete(&stp->timer);
 	stp->parser.state = STP_RX_SYNC;
 	stp->parser.hdr_pos = 0;
@@ -255,6 +261,7 @@ void connsys_stp_reset(struct connsys_dev *cd)
 	stp->inflight = 0;
 	stp->retries = 0;
 	stp->tx_len = 0;
+	stp->tx_sent = 0;
 	timer_delete(&stp->timer);
 	spin_unlock_irqrestore(&stp->tx_lock, flags);
 
@@ -383,7 +390,10 @@ static void stp_process_frame(struct connsys_dev *cd, const u8 *payload,
 				stp->inflight -= acked;
 				stp->ack = ack;
 				stp->retries = 0;
-				stp->tx_len = 0;
+				if (!stp->inflight) {
+					stp->tx_len = 0;
+					stp->tx_sent = 0;
+				}
 			}
 		}
 		if (len) {
@@ -422,9 +432,13 @@ static void stp_process_frame(struct connsys_dev *cd, const u8 *payload,
 	}
 
 	/* Packets of a closed channel are dropped, like the vendor driver. */
-	if (type == CONNSYS_STP_BT && !test_bit(CONNSYS_STP_BT, &cd->funcs)) {
-		dev_dbg_ratelimited(cd->dev, "BT packet with BT off\n");
-		return;
+	if (type == CONNSYS_STP_BT) {
+		if (!test_bit(CONNSYS_STP_BT, &cd->funcs)) {
+			dev_dbg_ratelimited(cd->dev, "BT packet with BT off\n");
+			return;
+		}
+		if (connsys_bt_rx(cd, payload, len))
+			return;
 	}
 
 	if (type == CONNSYS_STP_WIFI) {

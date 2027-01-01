@@ -46,14 +46,13 @@ int connsys_func_on(struct connsys_dev *cd, unsigned int func)
 	if (func >= WMT_FUNC_MAX)
 		return -EINVAL;
 
-	if (func == WMT_FUNC_BT || func == WMT_FUNC_GPS ||
-	    func == WMT_FUNC_WIFI || func == WMT_FUNC_LPBK) {
-		/* no MCU command for these: the MCU side is always ready */
-		if (!cd->pwr_on_done) {
-			dev_warn(cd->dev, "function %u on requested before boot\n",
-				 func);
-			return -EAGAIN;
-		}
+	if (!cd->pwr_on_done) {
+		dev_warn(cd->dev, "function %u on requested before boot\n",
+			 func);
+		return -EAGAIN;
+	}
+
+	if (func == WMT_FUNC_LPBK) {
 		set_bit(func, &cd->funcs);
 		return 0;
 	}
@@ -72,8 +71,7 @@ int connsys_func_off(struct connsys_dev *cd, unsigned int func)
 	if (func >= WMT_FUNC_MAX)
 		return -EINVAL;
 
-	if (func == WMT_FUNC_BT || func == WMT_FUNC_GPS ||
-	    func == WMT_FUNC_WIFI || func == WMT_FUNC_LPBK) {
+	if (func == WMT_FUNC_LPBK) {
 		clear_bit(func, &cd->funcs);
 		connsys_stp_flush(cd, func);
 		return 0;

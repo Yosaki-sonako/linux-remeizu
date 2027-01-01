@@ -5,6 +5,7 @@
  */
 
 #include <linux/clk-provider.h>
+#include <linux/delay.h>
 #include <linux/io.h>
 #include <linux/math64.h>
 #include <linux/platform_device.h>
@@ -92,6 +93,79 @@ static const struct clk_ops mt6755_pll_ops = {
 	.recalc_rate = mt6755_pll_recalc_rate,
 };
 
+/*
+ * Direct ARMPLL CON1 programming for MT6755 (verified on Meizu M681):
+ * - Rate > 1001 MHz uses postdiv /1 (shift 0), VCO = rate
+ * - Rate 520..1001 MHz uses postdiv /2 (shift 1), VCO = rate * 2
+ * - Rate 260..519 MHz uses postdiv /4 (shift 2), VCO = rate * 4
+ * Atomic write with BIT(31) (PCW_CHG) while cluster mux is parked on
+ * intermediate clock, followed by 20 us PLL settle delay.
+ */
+static u32 mt6755_armpll_calc_con1(unsigned long rate, unsigned long parent_rate,
+				   unsigned long *actual_rate)
+{
+	u32 posdiv;
+	u64 pcw;
+
+	if (!parent_rate)
+		parent_rate = 26000000;
+
+	if (rate > 1001000000UL)
+		posdiv = 0;
+	else if (rate >= 520000000UL)
+		posdiv = 1;
+	else
+		posdiv = 2;
+
+	pcw = DIV_ROUND_CLOSEST_ULL((u64)rate << (14 + posdiv), parent_rate);
+	if (pcw > GENMASK(20, 0))
+		pcw = GENMASK(20, 0);
+
+	if (actual_rate)
+		*actual_rate = DIV_ROUND_UP_ULL((u64)parent_rate * pcw,
+						1ULL << (14 + posdiv));
+
+	return (posdiv << 24) | ((u32)pcw & GENMASK(20, 0)) | BIT(31);
+}
+
+static int mt6755_armpll_determine_rate(struct clk_hw *hw,
+					struct clk_rate_request *req)
+{
+	unsigned long parent_rate = req->best_parent_rate ?: 26000000UL;
+	unsigned long actual = 0;
+	unsigned long clamped = clamp(req->rate, 260000000UL, 1950000000UL);
+
+	mt6755_armpll_calc_con1(clamped, parent_rate, &actual);
+	req->rate = actual;
+	return 0;
+}
+
+static int mt6755_armpll_set_rate(struct clk_hw *hw, unsigned long rate,
+				  unsigned long parent_rate)
+{
+	struct mt6755_pll *pll = to_mt6755_pll(hw);
+	const struct mt6755_pll_data *data = pll->data;
+	u32 old = readl(pll->base + data->con0 + 4);
+	u32 con1 = mt6755_armpll_calc_con1(rate, parent_rate, NULL);
+	u32 rb;
+
+	writel(con1, pll->base + data->con0 + 4);
+	rb = readl(pll->base + data->con0 + 4);
+	udelay(20);
+	pr_info_once("mt6755-apmixed: %s set_rate %lu Hz CON1 0x%08x -> 0x%08x (wrote 0x%08x)\n",
+		     data->name, rate, old, rb, con1);
+
+	return 0;
+}
+
+static const struct clk_ops mt6755_armpll_ops = {
+	.prepare = mt6755_pll_prepare,
+	.is_prepared = mt6755_pll_is_prepared,
+	.recalc_rate = mt6755_pll_recalc_rate,
+	.determine_rate = mt6755_armpll_determine_rate,
+	.set_rate = mt6755_armpll_set_rate,
+};
+
 static int mt6755_apmixedsys_probe(struct platform_device *pdev)
 {
 	const struct clk_parent_data parent = { .fw_name = "clk26m", .name = "clk26m" };
@@ -114,9 +188,11 @@ static int mt6755_apmixedsys_probe(struct platform_device *pdev)
 
 	for (i = 0; i < ARRAY_SIZE(mt6755_plls); i++) {
 		const struct mt6755_pll_data *data = &mt6755_plls[i];
+		bool is_armpll = (data->id == CLK_APMIXED_ARMBPLL ||
+				  data->id == CLK_APMIXED_ARMSPLL);
 		struct clk_init_data init = {
 			.name = data->name,
-			.ops = &mt6755_pll_ops,
+			.ops = is_armpll ? &mt6755_armpll_ops : &mt6755_pll_ops,
 			.parent_data = &parent,
 			.num_parents = 1,
 			.flags = CLK_GET_RATE_NOCACHE,

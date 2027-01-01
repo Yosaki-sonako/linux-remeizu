@@ -297,9 +297,15 @@ static int connsys_probe(struct platform_device *pdev)
 		cd->wlan_ready = true;
 	}
 
+	ret = connsys_bt_init(cd);
+	if (ret)
+		dev_warn(&pdev->dev, "Bluetooth hci0 not registered: %d\n", ret);
+	else
+		cd->bt_ready = true;
+
 	ret = connsys_chrdevs_init(cd);
 	if (ret)
-		goto err_wlan;
+		goto err_bt;
 
 	ret = misc_register(&connsys_detect_dev);
 	if (ret) {
@@ -314,7 +320,9 @@ static int connsys_probe(struct platform_device *pdev)
 
 err_chrdevs:
 	connsys_chrdevs_exit(cd);
-err_wlan:
+err_bt:
+	if (cd->bt_ready)
+		connsys_bt_exit(cd);
 	if (cd->wlan_ready)
 		connsys_wlan_exit(cd);
 	connsys_stpwmt_exit(cd);
@@ -334,6 +342,8 @@ static void connsys_remove(struct platform_device *pdev)
 
 	misc_deregister(&connsys_detect_dev);
 	connsys_chrdevs_exit(cd);
+	if (cd->bt_ready)
+		connsys_bt_exit(cd);
 	if (cd->wlan_ready)
 		connsys_wlan_exit(cd);
 	connsys_stpwmt_exit(cd);

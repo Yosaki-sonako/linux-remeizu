@@ -502,6 +502,11 @@
 						regulator-always-on;
 					};
 
+					mt6351_vcn33_bt: ldo-vcn33-bt {
+						regulator-name = "vcn33_bt";
+						regulator-always-on;
+					};
+
 					mt6351_vcn33_wifi: ldo-vcn33-wifi {
 						regulator-name = "vcn33_wifi";
 						regulator-always-on;

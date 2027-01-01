@@ -349,6 +349,18 @@ int connsys_wmt_send_script(struct connsys_dev *cd,
 		if (script[i].evt_len &&
 		    (ret != script[i].evt_len ||
 		     memcmp(evt, script[i].evt, ret))) {
+			/*
+			 * MT6755 RF calibration (opcode 0x14) returns a large
+			 * variable-length calibration blob starting with 02 14
+			 * (stock wmt_core.c skips exact match for opcode 0x14).
+			 */
+			if (script[i].cmd_len >= 2 && script[i].cmd[1] == 0x14 &&
+			    ret >= 2 && evt[0] == 0x02 && evt[1] == 0x14) {
+				dev_info(cd->dev,
+					 "WMT %s: calibration complete (evt %02x %02x %02x %02x)\n",
+					 script[i].name, evt[0], evt[1], evt[2], evt[3]);
+				continue;
+			}
 			dev_warn(cd->dev,
 				 "WMT %s: unexpected event %02x %02x %02x %02x\n",
 				 script[i].name, evt[0], evt[1], evt[2], evt[3]);
@@ -876,14 +888,19 @@ void connsys_wmt_power_off(struct connsys_dev *cd)
 static int connsys_wmt_func_ctrl(struct connsys_dev *cd, unsigned int func,
 				 bool on)
 {
-	u8 cmd[] = { 0x01, 0x10, 0x02, 0x00, 0x00, 0x00 };
+	/*
+	 * Stock MTK WMT OPCODE_FUNC_CTRL = 0x06:
+	 *   cmd = { 0x01, 0x06, 0x02, 0x00, WMTDRV_TYPE_* (0=BT,1=FM,2=GPS,3=WIFI), on }
+	 *   evt = { 0x02, 0x06, 0x01, 0x00, status (0=OK) }
+	 */
+	u8 cmd[] = { 0x01, 0x06, 0x02, 0x00, 0x00, 0x00 };
 	u8 evt[16];
 	int ret;
 
-	if (func >= WMT_FUNC_MAX || func == WMT_FUNC_FM)
+	if (func >= WMT_FUNC_MAX)
 		return -EINVAL;
 
-	cmd[4] = 0x01 + func;
+	cmd[4] = (u8)func;
 	cmd[5] = on ? 0x01 : 0x00;
 
 	ret = connsys_wmt_send(cd, cmd, sizeof(cmd));
@@ -891,11 +908,15 @@ static int connsys_wmt_func_ctrl(struct connsys_dev *cd, unsigned int func,
 		return ret;
 
 	ret = connsys_wmt_recv(cd, evt, sizeof(evt), CONNSYS_CTRL_TIMEOUT);
-	if (ret <= 0)
-		return ret ?: -ETIMEDOUT;
-	if (evt[4]) {
-		dev_err(cd->dev, "MCU rejected function %u %s (0x%02x)\n",
-			func, on ? "on" : "off", evt[4]);
+	if (ret < 5) {
+		dev_err(cd->dev, "WMT func %u %s: bad/timeout event (%d)\n",
+			func, on ? "on" : "off", ret);
+		return ret < 0 ? ret : -ETIMEDOUT;
+	}
+	if (evt[0] != 0x02 || evt[1] != 0x06 || evt[4] != 0x00) {
+		dev_err(cd->dev, "MCU rejected function %u %s (%02x %02x %02x %02x %02x)\n",
+			func, on ? "on" : "off",
+			evt[0], evt[1], evt[2], evt[3], evt[4]);
 		return -EIO;
 	}
 
