@@ -117,6 +117,13 @@ static int mp_power_on_locked(struct mediatek_pmic_auxadc *adc)
 	if (ret)
 		return ret;
 
+	/* MT6351: un-gate AUXADC SMPS clock in TOP_CKPDN_CON0 (0x023a) */
+	if (mp_reg(adc, MTK_PMIC_AUXADC_REG_TOP_CKPDN_CON2) == 0x0246) {
+		ret = regmap_clear_bits(adc->regmap, 0x023a, BIT(9));
+		if (ret)
+			return ret;
+	}
+
 	/* Keep the ADC clock alive in suspend */
 	ret = regmap_set_bits(adc->regmap,
 			      mp_reg(adc, MTK_PMIC_AUXADC_REG_AUXADC_CON0_SET),
@@ -300,36 +307,58 @@ EXPORT_SYMBOL_GPL(mediatek_pmic_auxadc_power_on);
 static int mp_read_chan_locked(struct mediatek_pmic_auxadc *adc, unsigned int chan,
 			       u32 *raw)
 {
+	u16 base = mp_reg(adc, MTK_PMIC_AUXADC_REG_AUXADC_ADC0);
 	u16 rqst = mp_reg(adc, MTK_PMIC_AUXADC_REG_AUXADC_RQST0_SET);
-	u16 result = mp_reg(adc, MTK_PMIC_AUXADC_REG_AUXADC_ADC0) +
-		     AUXADC_AP_RESULT_OFFSET;
+	u16 result;
+	bool is_15bit = false;
 	u32 val;
 	int ret;
 
-	/* Make sure the previous conversion has completed */
-	ret = regmap_read_poll_timeout(adc->regmap, result, val,
-				       !(val & AUXADC_RDY),
-				       AUXADC_POLL_INTERVAL_US,
-				       AUXADC_CONV_TIMEOUT_US);
-	if (ret)
-		return ret;
+	/*
+	 * MT6351/MT6353 per-channel result registers (verified from vendor
+	 * mt6351/v1/pmic_auxadc.c): ch0=ADC23 (15-bit), ch1=ADC25 (15-bit),
+	 * ch7=ADC18 (15-bit), ch12..15=ADC12 (12-bit), others=ADC0+2*ch.
+	 */
+	switch (chan) {
+	case 0:
+		result = base + 0x2e;
+		is_15bit = true;
+		break;
+	case 1:
+		result = base + 0x32;
+		is_15bit = true;
+		break;
+	case 7:
+		result = base + 0x24;
+		is_15bit = true;
+		break;
+	case 12 ... 15:
+		result = base + 0x18;
+		break;
+	default:
+		result = base + chan * 2;
+		break;
+	}
 
+	/*
+	 * On MT6351, AUXADC_RDY stays latched at 1 from the previous read
+	 * until RQST0_SET triggers a new conversion; do not pre-poll !RDY.
+	 */
 	ret = regmap_write(adc->regmap, rqst, BIT(chan));
 	if (ret)
 		return ret;
+
+	udelay(50);
 
 	ret = regmap_read_poll_timeout(adc->regmap, result, val,
 				       val & AUXADC_RDY,
 				       AUXADC_POLL_INTERVAL_US,
 				       AUXADC_CONV_TIMEOUT_US);
-
-	/* Always release the request so the block can go idle again */
-	regmap_write(adc->regmap, rqst, 0);
-
 	if (ret)
 		return ret;
 
-	*raw = val & AUXADC_DATA_MASK;
+	/* Scale 15-bit channels down to 12-bit to match IIO 4096 denominator */
+	*raw = is_15bit ? ((val & GENMASK(14, 0)) >> 3) : (val & AUXADC_DATA_MASK);
 
 	return 0;
 }
