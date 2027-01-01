@@ -170,11 +170,13 @@ static const u8 wmt_patch_evt[] = { 0x02, 0x01, 0x01, 0x00, 0x00 };
  */
 static const u8 wmt_patch_region_old_cmd[] = {
 	0x01, 0x08, 0x10, 0x00, 0x01, 0x01, 0x00, 0x01,
-	0x40, 0x02, 0x09, 0x02, 0xff, 0xff, 0xff, 0xff,
+	0x40, 0x02, 0x09, 0x02, 0x00, 0x00, 0x00, 0x00,
+	0xff, 0xff, 0xff, 0xff,
 };
 static const u8 wmt_patch_region_6797_cmd[] = {
 	0x01, 0x08, 0x10, 0x00, 0x01, 0x01, 0x00, 0x01,
-	0x08, 0x05, 0x0b, 0x02, 0xff, 0xff, 0xff, 0xff,
+	0x08, 0x05, 0x0b, 0x02, 0x00, 0x00, 0x00, 0x00,
+	0xff, 0xff, 0xff, 0xff,
 };
 static const u8 wmt_patch_addr_evt[] = {
 	0x02, 0x08, 0x04, 0x00, 0x00, 0x00, 0x00, 0x01
@@ -182,7 +184,7 @@ static const u8 wmt_patch_addr_evt[] = {
 /* "P" (second) part of the patch: RAM address of the segment */
 static u8 wmt_patch_p_addr_cmd[] = {
 	0x01, 0x08, 0x10, 0x00, 0x01, 0x01, 0x00, 0x01,
-	0xc4, 0x04, 0x09, 0x02, 0x00, 0x3f, 0x00, 0x01,
+	0xc8, 0x04, 0x09, 0x02, 0x00, 0x3f, 0x00, 0x01,
 	0xff, 0xff, 0xff, 0xff,
 };
 static const u8 wmt_patch_p_addr_evt[] = {
@@ -203,7 +205,7 @@ static const u8 wmt_patch_p_addr_evt[] = {
  * Note there is no separate symbol-type field: the body follows the 26 byte
  * header directly.
  */
-#define WMT_PATCH_HDR_LEN	26
+#define WMT_PATCH_HDR_LEN	28
 #define WMT_PATCH_FRAG_1ST	0x1
 #define WMT_PATCH_FRAG_MID	0x2
 #define WMT_PATCH_FRAG_LAST	0x3
@@ -520,25 +522,7 @@ static int connsys_patch_set_region(struct connsys_dev *cd)
 		return -EPROTO;
 	}
 
-	/* The vendor driver pushes four "address" vAddrs for BT, GPS,
-	 * Wi-Fi and the WMT part itself; the MCU accepts them in order. */
-	for (i = 0; i < 4; i++) {
-		u8 addr = wmt_patch_p_addr_cmd[12 + 2] + i;
-
-		wmt_patch_p_addr_cmd[12] = addr;
-		ret = connsys_wmt_send(cd, wmt_patch_p_addr_cmd,
-				       sizeof(wmt_patch_p_addr_cmd));
-		if (ret < 0)
-			return ret;
-		ret = connsys_wmt_recv(cd, evt, sizeof(evt),
-				       CONNSYS_CTRL_TIMEOUT);
-		if (ret != sizeof(wmt_patch_p_addr_evt) ||
-		    memcmp(evt, wmt_patch_p_addr_evt, ret)) {
-			dev_err(cd->dev, "patch vAddr %d rejected\n", i);
-			return -EPROTO;
-		}
-	}
-
+	(void)i;
 	return 0;
 }
 
@@ -633,10 +617,6 @@ int connsys_patch_load(struct connsys_dev *cd)
 		return -ENOENT;
 	}
 
-	ret = connsys_patch_set_region(cd);
-	if (ret)
-		return ret;
-
 	/* speed up the download: MCU PLL to 138.67 MHz */
 	table[0] = (struct connsys_script) {
 		wmt_mcu_clk_en_cmd, sizeof(wmt_mcu_clk_en_cmd),
@@ -653,9 +633,21 @@ int connsys_patch_load(struct connsys_dev *cd)
 	for (i = 0; i < w->patch_count; i++) {
 		if (!w->patches[i])
 			continue;
+		ret = connsys_patch_set_region(cd);
+		if (ret)
+			return ret;
 		ret = connsys_patch_download(cd, i, w->patches[i]);
 		if (ret)
 			return ret;
+		table[0] = (struct connsys_script) {
+			wmt_reset_cmd, sizeof(wmt_reset_cmd),
+			wmt_reset_evt, sizeof(wmt_reset_evt), "wmt reset",
+		};
+		ret = connsys_wmt_send_script(cd, table, 1);
+		if (ret) {
+			dev_err(cd->dev, "patch %d WMT reset failed: %d\n", i, ret);
+			return ret;
+		}
 	}
 
 	table[0] = (struct connsys_script) {

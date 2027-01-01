@@ -85,10 +85,10 @@ static void stp_send_ack(struct connsys_dev *cd, struct stp_engine *stp,
 	if (stp->barrier || !cd->btif)
 		return;
 
-	frame[0] = STP_SYNC | ack;
-	frame[1] = CONNSYS_STP_STP << 4;
-	frame[2] = 0;
-	frame[3] = frame[0] + frame[1] + frame[2];
+	frame[0] = STP_SYNC | (ack & 0x07);
+	frame[1] = 0x00;
+	frame[2] = 0x00;
+	frame[3] = (frame[0] + frame[1] + frame[2]) & 0xff;
 	connsys_btif_tx(cd, frame, sizeof(frame));
 }
 
@@ -113,7 +113,8 @@ static void stp_retry_work(struct work_struct *work)
 			stp->retries = 0;
 			stp->inflight = 0;
 			stp->seq = 0;
-			stp->ack = 0;
+			stp->ack = 7;
+			stp->rx_ack = 7;
 		}
 		dev_warn_ratelimited(cd->dev,
 				     "STP timeout, replaying %u frame(s)\n",
@@ -230,8 +231,8 @@ void connsys_stp_set_mand(struct connsys_dev *cd, bool on)
 	spin_lock_irqsave(&stp->tx_lock, flags);
 	stp->mand_mode = on;
 	stp->seq = 0;
-	stp->ack = 0;
-	stp->rx_ack = 0;
+	stp->ack = 7;
+	stp->rx_ack = 7;
 	stp->inflight = 0;
 	stp->retries = 0;
 	stp->tx_len = 0;
@@ -249,8 +250,8 @@ void connsys_stp_reset(struct connsys_dev *cd)
 
 	spin_lock_irqsave(&stp->tx_lock, flags);
 	stp->seq = 0;
-	stp->ack = 0;
-	stp->rx_ack = 0;
+	stp->ack = 7;
+	stp->rx_ack = 7;
 	stp->inflight = 0;
 	stp->retries = 0;
 	stp->tx_len = 0;
@@ -369,7 +370,8 @@ static void stp_process_frame(struct connsys_dev *cd, const u8 *payload,
 	u8 ack = stp->parser.ack;
 	u8 type = stp->parser.type;
 	unsigned int acked;
-	u8 next_rx_ack = 0;
+	u8 send_ack_val = 0;
+	bool dup = false;
 
 	if (!stp->mand_mode) {
 		spin_lock_irqsave(&stp->tx_lock, flags);
@@ -377,14 +379,20 @@ static void stp_process_frame(struct connsys_dev *cd, const u8 *payload,
 			acked = (ack - stp->ack) & 0x07;
 			if (acked > stp->inflight)
 				acked = stp->inflight;
-			stp->inflight -= acked;
-			stp->ack = ack;
-			stp->retries = 0;
-			stp->tx_len = 0;
+			if (acked) {
+				stp->inflight -= acked;
+				stp->ack = ack;
+				stp->retries = 0;
+				stp->tx_len = 0;
+			}
 		}
 		if (len) {
-			stp->rx_ack = (seq + 1) & 0x07;
-			next_rx_ack = stp->rx_ack;
+			if (seq == ((stp->rx_ack + 1) & 0x07)) {
+				stp->rx_ack = seq;
+			} else {
+				dup = true;
+			}
+			send_ack_val = stp->rx_ack;
 		}
 		if (stp->inflight)
 			mod_timer(&stp->timer, jiffies + STP_TX_TIMEOUT);
@@ -393,7 +401,9 @@ static void stp_process_frame(struct connsys_dev *cd, const u8 *payload,
 		spin_unlock_irqrestore(&stp->tx_lock, flags);
 
 		if (len)
-			stp_send_ack(cd, stp, next_rx_ack);
+			stp_send_ack(cd, stp, send_ack_val);
+		if (dup)
+			return;
 	}
 
 	if (!len)
