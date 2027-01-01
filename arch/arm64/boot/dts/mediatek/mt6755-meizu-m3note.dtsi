@@ -142,15 +142,15 @@
 				 <(MTK_PIN_NO(186) | 1)>, <(MTK_PIN_NO(187) | 1)>,
 				 <(MTK_PIN_NO(188) | 1)>;
 			input-enable;
-			bias-pull-up;
+			bias-pull-up = <MTK_PUPD_SET_R1R0_01>;
 		};
 		pins-clk {
 			pinmux = <(MTK_PIN_NO(179) | 1)>;
-			bias-pull-down;
+			bias-pull-down = <MTK_PUPD_SET_R1R0_01>;
 		};
 		pins-rst {
 			pinmux = <(MTK_PIN_NO(185) | 1)>;
-			bias-pull-up;
+			bias-pull-up = <MTK_PUPD_SET_R1R0_01>;
 		};
 	};
 	/*
@@ -245,15 +245,15 @@
 				 <(MTK_PIN_NO(186) | 1)>, <(MTK_PIN_NO(187) | 1)>,
 				 <(MTK_PIN_NO(188) | 1)>;
 			input-enable;
-			bias-pull-up;
+			bias-pull-up = <MTK_PUPD_SET_R1R0_01>;
 		};
 		pins-clk {
 			pinmux = <(MTK_PIN_NO(179) | 1)>;
-			bias-pull-down;
+			bias-pull-down = <MTK_PUPD_SET_R1R0_01>;
 		};
 		pins-rst {
 			pinmux = <(MTK_PIN_NO(185) | 1)>;
-			bias-pull-up;
+			bias-pull-up = <MTK_PUPD_SET_R1R0_01>;
 		};
 	};
 };
@@ -693,7 +693,7 @@
 			pinmux = <(MTK_PIN_NO(103) | 1)>,
 				 <(MTK_PIN_NO(104) | 1)>;
 			input-enable;
-			bias-pull-up;
+			bias-pull-up = <MTK_PUPD_SET_R1R0_01>;
 		};
 		pins-rows {
 			pinmux = <(MTK_PIN_NO(102) | 1)>;

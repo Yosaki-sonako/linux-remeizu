@@ -2768,7 +2768,8 @@ static const struct pmic_wrapper_type pwrap_mt6755 = {
 	.regs = mt6797_regs,
 	.type = PWRAP_MT6755,
 	.arb_en_all = 0x01fff,
-	.int_en_all = 0xffffffc6,
+	/* Mask BIT(1) (SIG_ERR) per MT6755 BSP pwrap_hal.c (0xfffffffD) */
+	.int_en_all = 0xffffffc4,
 	.int1_en_all = 0,
 	.spi_w = PWRAP_MAN_CMD_SPI_WRITE,
 	.wdt_src = PWRAP_WDT_SRC_MASK_ALL,

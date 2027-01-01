@@ -251,6 +251,8 @@
 		apmixedsys: clock-controller@1000c000 {
 			compatible = "mediatek,mt6755-apmixedsys", "mediatek,apmixed";
 			reg = <0 0x1000c000 0 0x1000>, <0 0x10006000 0 0x1000>;
+			clocks = <&clk26m>;
+			clock-names = "clk26m";
 			#clock-cells = <1>;
 		};
 
@@ -821,7 +823,7 @@
 		};
 
 		mmc0: mmc@11230000 {
-			compatible = "mediatek,mt6755-mmc", "mediatek,mt6795-mmc";
+			compatible = "mediatek,mt6755-mmc", "mediatek,mt6797-mmc";
 			reg = <0 0x11230000 0 0x1000>;
 			interrupts = <GIC_SPI 79 IRQ_TYPE_LEVEL_LOW>;
 			clocks = <&infrasys CLK_INFRA_MSDC0>,

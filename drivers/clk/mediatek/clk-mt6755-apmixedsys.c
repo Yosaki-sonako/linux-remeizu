@@ -94,7 +94,7 @@ static const struct clk_ops mt6755_pll_ops = {
 
 static int mt6755_apmixedsys_probe(struct platform_device *pdev)
 {
-	const struct clk_parent_data parent = { .fw_name = "clk26m" };
+	const struct clk_parent_data parent = { .fw_name = "clk26m", .name = "clk26m" };
 	struct device *dev = &pdev->dev;
 	struct clk_hw_onecell_data *clocks;
 	void __iomem *base;
