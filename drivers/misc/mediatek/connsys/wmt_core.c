@@ -735,11 +735,11 @@ int connsys_wmt_power_on(struct connsys_dev *cd)
 		return ret;
 
 	/* 1. Initial ROM handshake runs in raw (non-STP) mode until SET_STP succeeds */
-	connsys_stp_set_raw(cd, true);
+	connsys_stp_set_mand(cd, true);
 
 	ret = connsys_wmt_query_stp(cd);
 	if (ret) {
-		connsys_stp_set_raw(cd, false);
+		connsys_stp_set_mand(cd, false);
 		goto err_out;
 	}
 
@@ -748,7 +748,7 @@ int connsys_wmt_power_on(struct connsys_dev *cd)
 		wmt_set_stp_evt, sizeof(wmt_set_stp_evt), "set stp",
 	};
 	ret = connsys_wmt_send_script(cd, table, 1);
-	connsys_stp_set_raw(cd, false);
+	connsys_stp_set_mand(cd, false);
 	if (ret) {
 		dev_err(cd->dev, "cannot enable full STP mode: %d\n", ret);
 		goto err_out;

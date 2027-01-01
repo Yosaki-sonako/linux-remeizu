@@ -152,7 +152,7 @@ int connsys_stp_init(struct connsys_dev *cd);
 void connsys_stp_exit(struct connsys_dev *cd);
 void connsys_stp_reset(struct connsys_dev *cd);
 void connsys_stp_set_barrier(struct connsys_dev *cd, bool on);
-void connsys_stp_set_raw(struct connsys_dev *cd, bool on);
+void connsys_stp_set_mand(struct connsys_dev *cd, bool on);
 void connsys_rx_work(struct work_struct *work);
 int connsys_stp_send(struct connsys_dev *cd, u8 type, const u8 *data,
 		     size_t len);

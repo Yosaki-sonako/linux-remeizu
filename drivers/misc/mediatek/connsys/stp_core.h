@@ -84,11 +84,10 @@ struct stp_engine {
 	size_t tx_len;
 	spinlock_t tx_lock;
 	bool barrier;
-	bool raw_mode;
-	u8 raw_buf[64];
-	size_t raw_len;
+	bool mand_mode;
 	u8 seq;
 	u8 ack;
+	u8 rx_ack;
 	unsigned int inflight;
 	unsigned int retries;
 	struct timer_list timer;

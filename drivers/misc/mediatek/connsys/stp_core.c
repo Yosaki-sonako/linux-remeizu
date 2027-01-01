@@ -200,8 +200,8 @@ void connsys_rx_work(struct work_struct *work)
 
 		if (rx_log_cnt < 12) {
 			rx_log_cnt++;
-			dev_info(cd->dev, "BTIF RX[%u] (%zu B, raw=%d): %*ph\n",
-				 rx_log_cnt, n, cd->stp.raw_mode,
+			dev_info(cd->dev, "BTIF RX[%u] (%zu B, mand=%d): %*ph\n",
+				 rx_log_cnt, n, cd->stp.mand_mode,
 				 (int)min_t(size_t, n, 16), buf);
 		}
 		connsys_stp_input(cd, buf, n);
@@ -222,14 +222,20 @@ void connsys_stp_set_barrier(struct connsys_dev *cd, bool on)
 	spin_unlock_irqrestore(&stp->tx_lock, flags);
 }
 
-void connsys_stp_set_raw(struct connsys_dev *cd, bool on)
+void connsys_stp_set_mand(struct connsys_dev *cd, bool on)
 {
 	struct stp_engine *stp = &cd->stp;
 	unsigned long flags;
 
 	spin_lock_irqsave(&stp->tx_lock, flags);
-	stp->raw_mode = on;
-	stp->raw_len = 0;
+	stp->mand_mode = on;
+	stp->seq = 0;
+	stp->ack = 0;
+	stp->rx_ack = 0;
+	stp->inflight = 0;
+	stp->retries = 0;
+	stp->tx_len = 0;
+	timer_delete(&stp->timer);
 	stp->parser.state = STP_RX_SYNC;
 	stp->parser.hdr_pos = 0;
 	spin_unlock_irqrestore(&stp->tx_lock, flags);
@@ -244,6 +250,7 @@ void connsys_stp_reset(struct connsys_dev *cd)
 	spin_lock_irqsave(&stp->tx_lock, flags);
 	stp->seq = 0;
 	stp->ack = 0;
+	stp->rx_ack = 0;
 	stp->inflight = 0;
 	stp->retries = 0;
 	stp->tx_len = 0;
@@ -284,31 +291,41 @@ int connsys_stp_send(struct connsys_dev *cd, u8 type, const u8 *data,
 	if (!stp_type_valid(type) || len > CONNSYS_BTIF_MAX_LEN)
 		return -EINVAL;
 
-	if (stp->raw_mode) {
-		spin_lock_irqsave(&stp->tx_lock, flags);
-		if (stp->barrier)
-			ret = -EAGAIN;
-		else
-			ret = connsys_btif_tx(cd, data, len) ?: (int)len;
-		spin_unlock_irqrestore(&stp->tx_lock, flags);
-		return ret;
-	}
-
 	frame = kmalloc(flen, GFP_ATOMIC);
 	if (!frame)
 		return -ENOMEM;
 
+	if (stp->mand_mode) {
+		/* MTKSTP_BTIF_MAND_MODE: 0x80 hdr, hdr[3]=0x00, crc=0x0000, no ACK */
+		frame[0] = STP_SYNC;
+		frame[1] = (type << 4) | ((len >> 8) & 0x0f);
+		frame[2] = len & 0xff;
+		frame[3] = 0x00;
+		memcpy(frame + STP_HDR_LEN, data, len);
+		frame[STP_HDR_LEN + len] = 0x00;
+		frame[STP_HDR_LEN + len + 1] = 0x00;
+
+		spin_lock_irqsave(&stp->tx_lock, flags);
+		if (stp->barrier)
+			ret = -EAGAIN;
+		else
+			ret = connsys_btif_tx(cd, frame, flen) ?: (int)len;
+		spin_unlock_irqrestore(&stp->tx_lock, flags);
+		kfree(frame);
+		return ret;
+	}
+
 	crc = crc16(0, data, len);
 
-	frame[0] = STP_SYNC | (stp->seq << 3) | stp->ack;
+	spin_lock_irqsave(&stp->tx_lock, flags);
+
+	frame[0] = STP_SYNC | (stp->seq << 3) | stp->rx_ack;
 	frame[1] = (type << 4) | ((len >> 8) & 0x0f);
 	frame[2] = len & 0xff;
 	frame[3] = (frame[0] + frame[1] + frame[2]) & 0xff;
 	memcpy(frame + STP_HDR_LEN, data, len);
 	frame[STP_HDR_LEN + len] = crc & 0xff;
 	frame[STP_HDR_LEN + len + 1] = crc >> 8;
-
-	spin_lock_irqsave(&stp->tx_lock, flags);
 
 	if (stp->barrier) {
 		ret = -EAGAIN;
@@ -348,27 +365,36 @@ static void stp_process_frame(struct connsys_dev *cd, const u8 *payload,
 {
 	struct stp_engine *stp = &cd->stp;
 	unsigned long flags;
+	u8 seq = stp->parser.seq;
 	u8 ack = stp->parser.ack;
 	u8 type = stp->parser.type;
 	unsigned int acked;
+	u8 next_rx_ack = 0;
 
-	spin_lock_irqsave(&stp->tx_lock, flags);
-	if (stp->inflight) {
-		acked = (ack - stp->ack) & 0x07;
-		if (acked > stp->inflight)
-			acked = stp->inflight;
-		stp->inflight -= acked;
-		stp->ack = ack;
-		stp->retries = 0;
-		stp->tx_len = 0;
+	if (!stp->mand_mode) {
+		spin_lock_irqsave(&stp->tx_lock, flags);
+		if (stp->inflight) {
+			acked = (ack - stp->ack) & 0x07;
+			if (acked > stp->inflight)
+				acked = stp->inflight;
+			stp->inflight -= acked;
+			stp->ack = ack;
+			stp->retries = 0;
+			stp->tx_len = 0;
+		}
+		if (len) {
+			stp->rx_ack = (seq + 1) & 0x07;
+			next_rx_ack = stp->rx_ack;
+		}
+		if (stp->inflight)
+			mod_timer(&stp->timer, jiffies + STP_TX_TIMEOUT);
+		else
+			timer_delete(&stp->timer);
+		spin_unlock_irqrestore(&stp->tx_lock, flags);
+
+		if (len)
+			stp_send_ack(cd, stp, next_rx_ack);
 	}
-	if (stp->inflight)
-		mod_timer(&stp->timer, jiffies + STP_TX_TIMEOUT);
-	else
-		timer_delete(&stp->timer);
-	spin_unlock_irqrestore(&stp->tx_lock, flags);
-
-	stp_send_ack(cd, stp, ack);
 
 	if (!len)
 		return;
@@ -429,28 +455,6 @@ int connsys_stp_input(struct connsys_dev *cd, const u8 *buf, size_t len)
 	struct stp_parser *p = &stp->parser;
 	size_t i;
 
-	if (stp->raw_mode) {
-		for (i = 0; i < len; i++) {
-			u8 c = buf[i];
-
-			if (stp->raw_len == 0 && c != 0x02)
-				continue;
-			if (stp->raw_len < sizeof(stp->raw_buf))
-				stp->raw_buf[stp->raw_len++] = c;
-			if (stp->raw_len >= 4) {
-				size_t exp = 4 + (stp->raw_buf[2] | (stp->raw_buf[3] << 8));
-
-				if (exp > sizeof(stp->raw_buf)) {
-					stp->raw_len = 0;
-				} else if (stp->raw_len >= exp) {
-					connsys_wmt_rx(cd, stp->raw_buf, exp);
-					stp->raw_len = 0;
-				}
-			}
-		}
-		return 0;
-	}
-
 	for (i = 0; i < len;) {
 		u8 c = buf[i];
 
@@ -486,8 +490,9 @@ int connsys_stp_input(struct connsys_dev *cd, const u8 *buf, size_t len)
 
 			if (!stp_type_valid(p->type) ||
 			    p->len > CONNSYS_BTIF_MAX_LEN ||
-			    ((p->hdr[0] + p->hdr[1] + p->hdr[2]) & 0xff) !=
-			    p->hdr[3]) {
+			    (!stp->mand_mode &&
+			     ((p->hdr[0] + p->hdr[1] + p->hdr[2]) & 0xff) !=
+			     p->hdr[3])) {
 				dev_dbg_ratelimited(cd->dev,
 						    "bad STP header %02x:%02x:%02x:%02x\n",
 						    p->hdr[0], p->hdr[1], p->hdr[2],
@@ -527,7 +532,7 @@ int connsys_stp_input(struct connsys_dev *cd, const u8 *buf, size_t len)
 			{
 				u16 crc = p->crc[0] | (p->crc[1] << 8);
 
-				if (crc != crc16(0, p->data, p->len)) {
+				if (!stp->mand_mode && crc != crc16(0, p->data, p->len)) {
 					dev_warn_ratelimited(cd->dev,
 							     "STP crc error on channel %u\n",
 							     p->type);
