@@ -84,6 +84,9 @@ struct stp_engine {
 	size_t tx_len;
 	spinlock_t tx_lock;
 	bool barrier;
+	bool raw_mode;
+	u8 raw_buf[64];
+	size_t raw_len;
 	u8 seq;
 	u8 ack;
 	unsigned int inflight;

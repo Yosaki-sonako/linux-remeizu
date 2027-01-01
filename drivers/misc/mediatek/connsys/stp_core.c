@@ -28,7 +28,7 @@
  * are four-byte frames with a zero length, exactly like the vendor driver.
  */
 
-#include <linux/crc-itu-t.h>
+#include <linux/crc16.h>
 #include <linux/jiffies.h>
 #include <linux/kfifo.h>
 #include <linux/slab.h>
@@ -195,8 +195,17 @@ void connsys_rx_work(struct work_struct *work)
 	if (!buf)
 		return;
 
-	while ((n = connsys_btif_rx(cd, buf, CONNSYS_RX_CHUNK)))
+	while ((n = connsys_btif_rx(cd, buf, CONNSYS_RX_CHUNK))) {
+		static unsigned int rx_log_cnt;
+
+		if (rx_log_cnt < 12) {
+			rx_log_cnt++;
+			dev_info(cd->dev, "BTIF RX[%u] (%zu B, raw=%d): %*ph\n",
+				 rx_log_cnt, n, cd->stp.raw_mode,
+				 (int)min_t(size_t, n, 16), buf);
+		}
 		connsys_stp_input(cd, buf, n);
+	}
 
 	kfree(buf);
 }
@@ -210,6 +219,19 @@ void connsys_stp_set_barrier(struct connsys_dev *cd, bool on)
 	stp->barrier = on;
 	if (!on)
 		stp_flush_locked(cd, stp);
+	spin_unlock_irqrestore(&stp->tx_lock, flags);
+}
+
+void connsys_stp_set_raw(struct connsys_dev *cd, bool on)
+{
+	struct stp_engine *stp = &cd->stp;
+	unsigned long flags;
+
+	spin_lock_irqsave(&stp->tx_lock, flags);
+	stp->raw_mode = on;
+	stp->raw_len = 0;
+	stp->parser.state = STP_RX_SYNC;
+	stp->parser.hdr_pos = 0;
 	spin_unlock_irqrestore(&stp->tx_lock, flags);
 }
 
@@ -262,11 +284,21 @@ int connsys_stp_send(struct connsys_dev *cd, u8 type, const u8 *data,
 	if (!stp_type_valid(type) || len > CONNSYS_BTIF_MAX_LEN)
 		return -EINVAL;
 
+	if (stp->raw_mode) {
+		spin_lock_irqsave(&stp->tx_lock, flags);
+		if (stp->barrier)
+			ret = -EAGAIN;
+		else
+			ret = connsys_btif_tx(cd, data, len) ?: (int)len;
+		spin_unlock_irqrestore(&stp->tx_lock, flags);
+		return ret;
+	}
+
 	frame = kmalloc(flen, GFP_ATOMIC);
 	if (!frame)
 		return -ENOMEM;
 
-	crc = crc_itu_t(0, data, len);
+	crc = crc16(0, data, len);
 
 	frame[0] = STP_SYNC | (stp->seq << 3) | stp->ack;
 	frame[1] = (type << 4) | ((len >> 8) & 0x0f);
@@ -393,8 +425,31 @@ static void stp_process_frame(struct connsys_dev *cd, const u8 *payload,
  */
 int connsys_stp_input(struct connsys_dev *cd, const u8 *buf, size_t len)
 {
-	struct stp_parser *p = &cd->stp.parser;
+	struct stp_engine *stp = &cd->stp;
+	struct stp_parser *p = &stp->parser;
 	size_t i;
+
+	if (stp->raw_mode) {
+		for (i = 0; i < len; i++) {
+			u8 c = buf[i];
+
+			if (stp->raw_len == 0 && c != 0x02)
+				continue;
+			if (stp->raw_len < sizeof(stp->raw_buf))
+				stp->raw_buf[stp->raw_len++] = c;
+			if (stp->raw_len >= 4) {
+				size_t exp = 4 + (stp->raw_buf[2] | (stp->raw_buf[3] << 8));
+
+				if (exp > sizeof(stp->raw_buf)) {
+					stp->raw_len = 0;
+				} else if (stp->raw_len >= exp) {
+					connsys_wmt_rx(cd, stp->raw_buf, exp);
+					stp->raw_len = 0;
+				}
+			}
+		}
+		return 0;
+	}
 
 	for (i = 0; i < len;) {
 		u8 c = buf[i];
@@ -472,7 +527,7 @@ int connsys_stp_input(struct connsys_dev *cd, const u8 *buf, size_t len)
 			{
 				u16 crc = p->crc[0] | (p->crc[1] << 8);
 
-				if (crc != crc_itu_t(0, p->data, p->len)) {
+				if (crc != crc16(0, p->data, p->len)) {
 					dev_warn_ratelimited(cd->dev,
 							     "STP crc error on channel %u\n",
 							     p->type);

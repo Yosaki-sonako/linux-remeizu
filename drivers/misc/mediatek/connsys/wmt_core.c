@@ -734,20 +734,31 @@ int connsys_wmt_power_on(struct connsys_dev *cd)
 	if (ret)
 		return ret;
 
-	/* 1. STP configuration */
+	/* 1. Initial ROM handshake runs in raw (non-STP) mode until SET_STP succeeds */
+	connsys_stp_set_raw(cd, true);
+
 	ret = connsys_wmt_query_stp(cd);
-	if (ret)
+	if (ret) {
+		connsys_stp_set_raw(cd, false);
 		goto err_out;
+	}
 
 	table[0] = (struct connsys_script) {
 		wmt_set_stp_cmd, sizeof(wmt_set_stp_cmd),
 		wmt_set_stp_evt, sizeof(wmt_set_stp_evt), "set stp",
 	};
 	ret = connsys_wmt_send_script(cd, table, 1);
+	connsys_stp_set_raw(cd, false);
 	if (ret) {
 		dev_err(cd->dev, "cannot enable full STP mode: %d\n", ret);
 		goto err_out;
 	}
+
+	/* Wait for MCU to switch to full STP, then verify framed STP + CRC16 */
+	msleep(10);
+	ret = connsys_wmt_query_stp(cd);
+	if (ret)
+		goto err_out;
 	msleep(10);
 
 	/* 2. power-on regulators */
