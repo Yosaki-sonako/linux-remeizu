@@ -60,44 +60,38 @@
 	};
 };
 
-&mipi_tx0 {
-	status = "okay";
-};
-
-&dsi0 {
-	status = "okay";
-	mediatek,data-rate = <960000000>;
-
-	ports {
-		#address-cells = <1>;
-		#size-cells = <0>;
-
-		port@1 {
-			reg = <1>;
-			dsi0_out: endpoint {
-				remote-endpoint = <&panel_in>;
-			};
-		};
-	};
-
-	panel@0 {
-		compatible = "txd,ili9885", "ilitek,ili9885";
-		reg = <0>;
-		reset-gpios = <&pio 158 GPIO_ACTIVE_HIGH>;
-		vsp-supply = <&lcd_vsp>;
-		vsn-supply = <&lcd_vsn>;
-		pinctrl-names = "default";
-		pinctrl-0 = <&lcm_rst_pin>;
-		backlight = <&backlight>;
-
-		port {
-			panel_in: endpoint {
-				remote-endpoint = <&dsi0_out>;
-			};
-		};
+/*
+ * M681 units with R63350/NT50358 VDO panels do not match the ili9885 DSI
+ * panel node. Disable the mediatek-drm display pipeline so LK's running
+ * scanout at 0x99be0000 (verified via atag,videolfb and excluded from System
+ * RAM by LK) is inherited cleanly by simpledrm + fbcon.
+ */
+/ {
+	framebuffer@99be0000 {
+		compatible = "simple-framebuffer";
+		reg = <0x0 0x99be0000 0x0 0x007f8000>;
+		width = <1080>;
+		height = <1920>;
+		stride = <4352>;
+		format = "a8r8g8b8";
 	};
 };
 
-&ovl0 {
-	mediatek,rotate-180;
-};
+&mipi_tx0 { status = "disabled"; };
+&dsi0     { status = "disabled"; };
+&ovl0     { status = "disabled"; };
+&rdma0    { status = "disabled"; };
+&color0   { status = "disabled"; };
+&ccorr0   { status = "disabled"; };
+&aal0     { status = "disabled"; };
+&gamma0   { status = "disabled"; };
+&dither0  { status = "disabled"; };
+&mutex    { status = "disabled"; };
+
+/*
+ * M681 uses an external SM5414 switching charger; the mt6351-battery and
+ * mt6351-charger drivers flood power_supply uevents (~1800/s) and OOM
+ * systemd-udevd. Disable them until proper SM5414 support is added.
+ */
+&battery        { status = "disabled"; };
+&mt6351_charger { status = "disabled"; };
