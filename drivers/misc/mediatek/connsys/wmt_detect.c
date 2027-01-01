@@ -84,6 +84,10 @@ int connsys_module_init(struct connsys_dev *cd)
 		goto out;
 	}
 
+	ret = connsys_emi_setup(cd);
+	if (ret)
+		goto out;
+
 	ret = connsys_power_on(cd);
 	if (ret)
 		goto out;

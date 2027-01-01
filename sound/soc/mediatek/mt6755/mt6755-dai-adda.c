@@ -119,12 +119,13 @@ static const struct snd_soc_dapm_widget mtk_dai_adda_widgets[] = {
 			      AUDIO_TOP_CON0, PDN_ADC_SFT, 1,
 			      NULL, 0),
 
-	SND_SOC_DAPM_CLOCK_SUPPLY("mtkaif_26m_clk"),
-	/* audsys gates needed by the ADDA (MTKAIF) block on MT6755 */
-	SND_SOC_DAPM_CLOCK_SUPPLY("aud_afe_clk"),
-	SND_SOC_DAPM_CLOCK_SUPPLY("aud_dac_clk"),
-	SND_SOC_DAPM_CLOCK_SUPPLY("aud_adc_clk"),
-	SND_SOC_DAPM_CLOCK_SUPPLY("aud_apll22m_clk"),
+	/* AUDIO_TOP_CON0 clock gates (no separate audsys CCF node on MT6755) */
+	SND_SOC_DAPM_SUPPLY_S("aud_afe_clk", SUPPLY_SEQ_AUD_TOP_PDN,
+			      AUDIO_TOP_CON0, PDN_AFE_SFT, 1,
+			      NULL, 0),
+	SND_SOC_DAPM_SUPPLY_S("aud_apll22m_clk", SUPPLY_SEQ_AUD_TOP_PDN,
+			      AUDIO_TOP_CON0, PDN_22M_SFT, 1,
+			      NULL, 0),
 };
 
 static const struct snd_soc_dapm_route mtk_dai_adda_routes[] = {
@@ -156,8 +157,7 @@ static const struct snd_soc_dapm_route mtk_dai_adda_routes[] = {
 	{"ADDA Capture", NULL, "aud_adc_clk"},
 
 	/* audsys / MTKAIF clocks */
-	{"ADDA Playback", NULL, "mtkaif_26m_clk"},
-	{"ADDA Capture", NULL, "mtkaif_26m_clk"},
+
 	{"ADDA Playback", NULL, "aud_afe_clk"},
 	{"ADDA Capture", NULL, "aud_afe_clk"},
 	{"ADDA Playback", NULL, "aud_apll22m_clk"},

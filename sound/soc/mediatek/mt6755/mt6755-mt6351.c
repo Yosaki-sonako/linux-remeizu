@@ -43,8 +43,8 @@ static const struct snd_soc_dapm_route mt6755_routes[] = {
 	{"Speaker", NULL, "LINEOUT L"},
 	{"AIN0", NULL, "Main Mic"},
 	{"AIN1", NULL, "Headset Mic"},
-	{"Headset Mic", NULL, "Mic Bias"},
-	{"Main Mic", NULL, "Mic Bias"},
+	{"Headset Mic", NULL, "Mic Bias 1"},
+	{"Main Mic", NULL, "Mic Bias 0"},
 };
 
 static struct snd_soc_jack mt6755_headset_jack;

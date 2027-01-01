@@ -507,7 +507,7 @@ int connsys_emi_setup(struct connsys_dev *cd)
 			return ret;
 	}
 
-	dev_dbg(cd->dev, "CONNSYS EMI window at 0x%08x\n", base);
+	dev_info(cd->dev, "CONNSYS EMI window at 0x%08x\n", base);
 	return 0;
 }
 
