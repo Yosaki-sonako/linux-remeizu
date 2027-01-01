@@ -494,7 +494,7 @@ int connsys_emi_setup(struct connsys_dev *cd)
 	}
 
 	ret = of_reserved_mem_device_init(cd->dev);
-	if (ret && ret != -ENODEV)
+	if (ret && ret != -ENODEV && ret != -EINVAL)
 		return ret;
 
 	if (base) {

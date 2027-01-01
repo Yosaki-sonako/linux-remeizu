@@ -824,6 +824,7 @@
 				      "top_sys_pll3_d4",
 				      "top_sys_pll1_d4",
 				      "top_clk26m_clk";
+			power-domains = <&spm MT6755_POWER_DOMAIN_AUDIO>;
 			status = "disabled";
 		};
 
@@ -985,6 +986,13 @@
 
 			power-domain@MT6755_POWER_DOMAIN_CONN {
 				reg = <MT6755_POWER_DOMAIN_CONN>;
+				#power-domain-cells = <0>;
+			};
+
+			power-domain@MT6755_POWER_DOMAIN_AUDIO {
+				reg = <MT6755_POWER_DOMAIN_AUDIO>;
+				clocks = <&topckgen CLK_TOP_MUX_AUDIO>;
+				clock-names = "audio";
 				#power-domain-cells = <0>;
 			};
 

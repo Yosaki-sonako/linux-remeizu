@@ -108,6 +108,16 @@ static const struct scpsys_domain_data scpsys_domain_data_mt6755[] = {
 			BUS_PROT_INFRA_UPDATE_TOPAXI(BIT(13) | BIT(14)),
 		},
 	},
+	/* Audio (AFE) MTCMOS, verified from stock clk-mt6755-pg.c */
+	[MT6755_POWER_DOMAIN_AUDIO] = {
+		.name = "audio",
+		.sta_mask = BIT(24),
+		.ctl_offs = 0x0314,
+		.pwr_sta_offs = 0x0180,
+		.pwr_sta2nd_offs = 0x0184,
+		.sram_pdn_bits = GENMASK(11, 8),
+		.sram_pdn_ack_bits = GENMASK(15, 12),
+	},
 };
 
 static const struct scpsys_soc_data mt6755_scpsys_data = {
