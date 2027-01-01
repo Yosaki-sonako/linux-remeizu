@@ -22,8 +22,13 @@
 	pinctrl-0 = <&lcd_bias_enp_pin>, <&lcd_bias_enn_pin>;
 };
 
+&lcd_vsp {
+	regulator-always-on;
+};
+
 &lcd_vsn {
 	enable-gpios = <&pio 7 GPIO_ACTIVE_HIGH>;
+	regulator-always-on;
 };
 
 &i2c1 {
