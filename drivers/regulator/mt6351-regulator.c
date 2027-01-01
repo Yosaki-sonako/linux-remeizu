@@ -85,6 +85,35 @@ static const struct regulator_desc mt6351_regulators[] = {
 	MT6351_FIXED(5, vio18, MT6351_LDO_VIO18_CON0, 1800000),
 	MT6351_FIXED(6, vio28, MT6351_LDO_VIO28_CON0, 2800000),
 	MT6351_FIXED(7, vldo28, MT6351_LDO_VLDO28_CON3, 2800000),
+	/* CONNSYS connectivity rails (Wi-Fi/BT/GPS) */
+	MT6351_FIXED(8, vcn28, MT6351_LDO_VCN28_CON0, 2800000),
+	MT6351_FIXED(9, vcn18, MT6351_LDO_VCN18_CON0, 1800000),
+	{
+		.name = "vcn33_bt",
+		.of_match = "ldo-vcn33-bt",
+		.regulators_node = "regulators",
+		.id = 10,
+		.ops = &mt6351_fixed_ops,
+		.type = REGULATOR_VOLTAGE,
+		.owner = THIS_MODULE,
+		.n_voltages = 1,
+		.fixed_uV = 3300000,
+		.enable_reg = MT6351_LDO_VCN33_CON3,
+		.enable_mask = BIT(1),
+	},
+	{
+		.name = "vcn33_wifi",
+		.of_match = "ldo-vcn33-wifi",
+		.regulators_node = "regulators",
+		.id = 11,
+		.ops = &mt6351_fixed_ops,
+		.type = REGULATOR_VOLTAGE,
+		.owner = THIS_MODULE,
+		.n_voltages = 1,
+		.fixed_uV = 3300000,
+		.enable_reg = MT6351_LDO_VCN33_CON4,
+		.enable_mask = BIT(1),
+	},
 	/*
 	 * VUSB33 feeds the USB transceiver. The BSP register map exposes only
 	 * RG_VUSB33_EN (bit 1 of CON0) and no voltage selector, i.e. the rail
