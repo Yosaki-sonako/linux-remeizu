@@ -23,6 +23,7 @@
 #include <linux/of_irq.h>
 #include <linux/of_reserved_mem.h>
 #include <linux/platform_device.h>
+#include <linux/arm-smccc.h>
 #include <linux/pm_runtime.h>
 #include <linux/regmap.h>
 #include <linux/reset.h>
@@ -479,7 +480,7 @@ int connsys_emi_setup(struct connsys_dev *cd)
 	const struct connsys_soc_data *soc = cd->soc;
 	struct device_node *rmem_np;
 	struct reserved_mem *rmem;
-	u32 base = 0, val;
+	u32 base = 0, size = 0, val;
 	int ret;
 
 	lockdep_assert_held(&cd->lock);
@@ -491,6 +492,7 @@ int connsys_emi_setup(struct connsys_dev *cd)
 		if (!rmem)
 			return -EPROBE_DEFER;
 		base = lower_32_bits(rmem->base);
+		size = lower_32_bits(rmem->size);
 	}
 
 	ret = of_reserved_mem_device_init(cd->dev);
@@ -498,6 +500,31 @@ int connsys_emi_setup(struct connsys_dev *cd)
 		return ret;
 
 	if (base) {
+		if (soc->family == CONNSYS_FW_FAMILY_MT6755 && size >= SZ_1M) {
+			struct arm_smccc_res smc_res;
+			void __iomem *emi_va;
+
+			/*
+			 * Unlock EMI-MPU region 13 via ATF SMC
+			 * (MTK_SIP_KERNEL_EMIMPU_SET = 0x82000209):
+			 * D0(AP)=NO_PROTECTION, D2(CONNSYS)=NO_PROTECTION,
+			 * others=FORBIDDEN -> (13<<27) | 0x00B6DA28.
+			 */
+			arm_smccc_smc(0x82000209,
+				      base + SZ_512K,
+				      base + size - 1,
+				      0x68B6DA28UL,
+				      0, 0, 0, 0, &smc_res);
+			dev_info(cd->dev, "CONNSYS EMI-MPU SMC region13 [0x%x..0x%x] ret=%ld\n",
+				 base + SZ_512K, base + size - 1, smc_res.a0);
+
+			emi_va = ioremap_wc(base + SZ_512K, 343 * SZ_1K);
+			if (emi_va) {
+				memset_io(emi_va, 0, 343 * SZ_1K);
+				iounmap(emi_va);
+			}
+		}
+
 		val = ((base >> soc->emi_map_shift) & soc->emi_map_mask) |
 		      soc->emi_map_en_bit;
 		ret = regmap_update_bits(cd->infracfg, soc->emi_map_off,
@@ -507,7 +534,7 @@ int connsys_emi_setup(struct connsys_dev *cd)
 			return ret;
 	}
 
-	dev_info(cd->dev, "CONNSYS EMI window at 0x%08x\n", base);
+	dev_info(cd->dev, "CONNSYS EMI window at 0x%08x (size 0x%x)\n", base, size);
 	return 0;
 }
 
@@ -596,8 +623,10 @@ int connsys_btif_chip_reset(struct connsys_dev *cd)
 		return 0;
 
 	btif_wr(cd, BTIF_FAKELCR_OFF, 0);
-	btif_wr(cd, BTIF_FIFOCTRL_OFF,
-		BTIF_FIFOCTRL_CLR_RX | BTIF_FIFOCTRL_CLR_TX);
+	btif_wr(cd, BTIF_FIFOCTRL_OFF, BTIF_FIFOCTRL_CLR_RX);
+	btif_wr(cd, BTIF_FIFOCTRL_OFF, 0);
+	btif_wr(cd, BTIF_FIFOCTRL_OFF, BTIF_FIFOCTRL_CLR_TX);
+	btif_wr(cd, BTIF_FIFOCTRL_OFF, 0);
 	btif_wr(cd, BTIF_IER_OFF, 0);
 	btif_wr(cd, BTIF_SLEEP_EN_OFF, 0);
 
@@ -620,13 +649,18 @@ int connsys_btif_open(struct connsys_dev *cd)
 		return -ENODEV;
 
 	btif_wr(cd, BTIF_FAKELCR_OFF, 0);
-	btif_wr(cd, BTIF_FIFOCTRL_OFF,
-		BTIF_FIFOCTRL_CLR_RX | BTIF_FIFOCTRL_CLR_TX);
+	/* Enable BTIF new handshake mode (required by MT6755 CONNSYS ROM) */
+	btif_wr(cd, BTIF_HANDSHAKE_OFF, 1);
+	/* Pulse CLR_RX and CLR_TX high then low (bits are level-held, not self-clearing) */
+	btif_wr(cd, BTIF_FIFOCTRL_OFF, BTIF_FIFOCTRL_CLR_RX);
+	btif_wr(cd, BTIF_FIFOCTRL_OFF, 0);
+	btif_wr(cd, BTIF_FIFOCTRL_OFF, BTIF_FIFOCTRL_CLR_TX);
+	btif_wr(cd, BTIF_FIFOCTRL_OFF, 0);
 	btif_wr(cd, BTIF_RTOCNT_OFF, BTIF_RX_TIMEOUT_COUNT);
 	btif_wr(cd, BTIF_TRI_LVL_OFF,
 		BTIF_TRI_LVL_TX(CONNSYS_BTIF_TX_FIFO / 2) | BTIF_TRI_LVL_RX(1));
+	btif_wr(cd, BTIF_DMA_EN_OFF, BIT(2)); /* AUTORST_EN, PIO TX/RX */
 	btif_wr(cd, BTIF_WAT_TIME_OFF, 0);
-	btif_wr(cd, BTIF_HANDSHAKE_OFF, 0);
 	btif_wr(cd, BTIF_SLEEP_EN_OFF, 0);
 	btif_wr(cd, BTIF_IER_OFF, BTIF_IER_RXFEN);
 
@@ -665,9 +699,12 @@ int connsys_btif_tx(struct connsys_dev *cd, const u8 *data, size_t len)
 	for (i = 0; i < len; i++) {
 		int spin = 1000;
 
-		/* wake the MCU side out of deep sleep before the burst */
-		if (!i)
+		/* wake the MCU side with a 0->1 rising edge (>1 32kHz cycle) */
+		if (!i) {
+			btif_wr(cd, BTIF_WAK_OFF, 0);
+			udelay(60);
 			btif_wr(cd, BTIF_WAK_OFF, BTIF_WAK_WAKE);
+		}
 
 		while (spin--) {
 			val = btif_rd(cd, BTIF_LSR_OFF);
