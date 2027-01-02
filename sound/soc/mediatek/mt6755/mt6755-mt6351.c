@@ -26,6 +26,7 @@ enum {
 	LINK_PLAYBACK_1,
 	LINK_PLAYBACK_2,
 	LINK_CAPTURE_1,
+	LINK_PRIMARY_CODEC,
 	LINK_VOICE_MD1,
 };
 
@@ -37,8 +38,13 @@ static const struct snd_soc_dapm_widget mt6755_widgets[] = {
 };
 
 static const struct snd_soc_dapm_route mt6755_routes[] = {
-	{"Headset Mic", NULL, "Mic Bias"},
-	{"Main Mic", NULL, "Mic Bias"},
+	{"Headphone", NULL, "Headphone L"},
+	{"Headphone", NULL, "Headphone R"},
+	{"Speaker", NULL, "LINEOUT L"},
+	{"AIN0", NULL, "Main Mic"},
+	{"AIN1", NULL, "Headset Mic"},
+	{"Headset Mic", NULL, "Mic Bias 1"},
+	{"Main Mic", NULL, "Mic Bias 0"},
 };
 
 static struct snd_soc_jack mt6755_headset_jack;
@@ -58,9 +64,14 @@ SND_SOC_DAILINK_DEFS(capture_1,
 	DAILINK_COMP_ARRAY(COMP_DUMMY()),
 	DAILINK_COMP_ARRAY(COMP_EMPTY()));
 
+SND_SOC_DAILINK_DEFS(primary_codec,
+	DAILINK_COMP_ARRAY(COMP_CPU("ADDA")),
+	DAILINK_COMP_ARRAY(COMP_CODEC(NULL, MT6755_CODEC_DAI)),
+	DAILINK_COMP_ARRAY(COMP_EMPTY()));
+
 SND_SOC_DAILINK_DEFS(voice_md1,
 	DAILINK_COMP_ARRAY(COMP_CPU("PCM 1")),
-	DAILINK_COMP_ARRAY(COMP_CODEC(NULL, MT6755_CODEC_DAI)),
+	DAILINK_COMP_ARRAY(COMP_DUMMY()),
 	DAILINK_COMP_ARRAY(COMP_EMPTY()));
 
 static struct snd_soc_dai_link mt6755_mt6351_dai_links[] = {
@@ -93,6 +104,12 @@ static struct snd_soc_dai_link mt6755_mt6351_dai_links[] = {
 		SND_SOC_DAILINK_REG(capture_1),
 	},
 	/* BE */
+	[LINK_PRIMARY_CODEC] = {
+		.name = "Primary Codec",
+		.no_pcm = 1,
+		.ignore_suspend = 1,
+		SND_SOC_DAILINK_REG(primary_codec),
+	},
 	[LINK_VOICE_MD1] = {
 		.name = "Voice_MD1",
 		.stream_name = "Voice_MD1_Playback",
@@ -125,8 +142,9 @@ static int mt6755_mt6351_init(struct snd_soc_pcm_runtime *rtd)
 	snd_jack_set_key(mt6755_headset_jack.jack, SND_JACK_BTN_3,
 			 KEY_VOICECOMMAND);
 
-	return snd_soc_component_set_jack(component, &mt6755_headset_jack,
-					  NULL);
+	ret = snd_soc_component_set_jack(component, &mt6755_headset_jack,
+					 NULL);
+	return ret == -ENOTSUPP ? 0 : ret;
 }
 
 static struct snd_soc_card mt6755_mt6351_card = {
@@ -167,8 +185,8 @@ static int mt6755_mt6351_dev_probe(struct platform_device *pdev)
 	for (i = 0; i < ARRAY_SIZE(mt6755_mt6351_dai_links); i++)
 		links[i].platforms->of_node = platform_node;
 
-	links[LINK_VOICE_MD1].codecs->of_node = codec_node;
-	links[LINK_VOICE_MD1].init = mt6755_mt6351_init;
+	links[LINK_PRIMARY_CODEC].codecs->of_node = codec_node;
+	links[LINK_PRIMARY_CODEC].init = mt6755_mt6351_init;
 
 	ret = devm_snd_soc_register_card(&pdev->dev, card);
 	if (ret)

@@ -19,40 +19,37 @@
 #include "mt6755-reg.h"
 #include "../common/mtk-dai-adda-common.h"
 
-/* dai component */
+/*
+ * MT6755 packed AFE interconnection matrix (verified against stock
+ * mt_soc_afe_connection.c):
+ *   O03 (ADDA_DL_CH1): AFE_CONN1 (0x0024) bits [25:16] = 16 + I00..I09,
+ *                      AFE_CONN3 (0x002c) bit 27 = I14 (PCM_1_CAP_CH1)
+ *   O04 (ADDA_DL_CH2): AFE_CONN2 (0x0028) bits [9:0]   =  0 + I00..I09,
+ *                      AFE_CONN4 (0x0030) bit 0 = I14 (PCM_1_CAP_CH1)
+ */
 static const struct snd_kcontrol_new mtk_adda_dl_ch1_mix[] = {
-	SOC_DAPM_SINGLE_AUTODISABLE("DL1_CH1", AFE_CONN3, I_DL1_CH1, 1, 0),
-	SOC_DAPM_SINGLE_AUTODISABLE("DL2_CH1", AFE_CONN3, I_DL2_CH1, 1, 0),
-	SOC_DAPM_SINGLE_AUTODISABLE("DL3_CH1", AFE_CONN3, I_DL3_CH1, 1, 0),
-	SOC_DAPM_SINGLE_AUTODISABLE("ADDA_UL_CH2", AFE_CONN3,
-				    I_ADDA_UL_CH2, 1, 0),
-	SOC_DAPM_SINGLE_AUTODISABLE("ADDA_UL_CH1", AFE_CONN3,
-				    I_ADDA_UL_CH1, 1, 0),
-	SOC_DAPM_SINGLE_AUTODISABLE("PCM_1_CAP_CH1", AFE_CONN3,
-				    I_PCM_1_CAP_CH1, 1, 0),
-	SOC_DAPM_SINGLE_AUTODISABLE("PCM_2_CAP_CH1", AFE_CONN3,
-				    I_PCM_2_CAP_CH1, 1, 0),
+	SOC_DAPM_SINGLE_AUTODISABLE("DL1_CH1", AFE_CONN1, 21, 1, 0),
+	SOC_DAPM_SINGLE_AUTODISABLE("DL2_CH1", AFE_CONN1, 23, 1, 0),
+	SOC_DAPM_SINGLE_AUTODISABLE("DL3_CH1", AFE_CONN1, 23, 1, 0),
+	SOC_DAPM_SINGLE_AUTODISABLE("ADDA_UL_CH2", AFE_CONN1, 20, 1, 0),
+	SOC_DAPM_SINGLE_AUTODISABLE("ADDA_UL_CH1", AFE_CONN1, 19, 1, 0),
+	SOC_DAPM_SINGLE_AUTODISABLE("PCM_1_CAP_CH1", AFE_CONN3, 27, 1, 0),
+	SOC_DAPM_SINGLE_AUTODISABLE("PCM_2_CAP_CH1", AFE_CONN1, 25, 1, 0),
 };
 
 static const struct snd_kcontrol_new mtk_adda_dl_ch2_mix[] = {
-	SOC_DAPM_SINGLE_AUTODISABLE("DL1_CH1", AFE_CONN4, I_DL1_CH1, 1, 0),
-	SOC_DAPM_SINGLE_AUTODISABLE("DL1_CH2", AFE_CONN4, I_DL1_CH2, 1, 0),
-	SOC_DAPM_SINGLE_AUTODISABLE("DL2_CH1", AFE_CONN4, I_DL2_CH1, 1, 0),
-	SOC_DAPM_SINGLE_AUTODISABLE("DL2_CH2", AFE_CONN4, I_DL2_CH2, 1, 0),
-	SOC_DAPM_SINGLE_AUTODISABLE("DL3_CH1", AFE_CONN4, I_DL3_CH1, 1, 0),
-	SOC_DAPM_SINGLE_AUTODISABLE("DL3_CH2", AFE_CONN4, I_DL3_CH2, 1, 0),
-	SOC_DAPM_SINGLE_AUTODISABLE("ADDA_UL_CH2", AFE_CONN4,
-				    I_ADDA_UL_CH2, 1, 0),
-	SOC_DAPM_SINGLE_AUTODISABLE("ADDA_UL_CH1", AFE_CONN4,
-				    I_ADDA_UL_CH1, 1, 0),
-	SOC_DAPM_SINGLE_AUTODISABLE("PCM_1_CAP_CH1", AFE_CONN4,
-				    I_PCM_1_CAP_CH1, 1, 0),
-	SOC_DAPM_SINGLE_AUTODISABLE("PCM_2_CAP_CH1", AFE_CONN4,
-				    I_PCM_2_CAP_CH1, 1, 0),
-	SOC_DAPM_SINGLE_AUTODISABLE("PCM_1_CAP_CH2", AFE_CONN4,
-				    I_PCM_1_CAP_CH2, 1, 0),
-	SOC_DAPM_SINGLE_AUTODISABLE("PCM_2_CAP_CH2", AFE_CONN4,
-				    I_PCM_2_CAP_CH2, 1, 0),
+	SOC_DAPM_SINGLE_AUTODISABLE("DL1_CH1", AFE_CONN2, 5, 1, 0),
+	SOC_DAPM_SINGLE_AUTODISABLE("DL1_CH2", AFE_CONN2, 6, 1, 0),
+	SOC_DAPM_SINGLE_AUTODISABLE("DL2_CH1", AFE_CONN2, 7, 1, 0),
+	SOC_DAPM_SINGLE_AUTODISABLE("DL2_CH2", AFE_CONN2, 8, 1, 0),
+	SOC_DAPM_SINGLE_AUTODISABLE("DL3_CH1", AFE_CONN2, 7, 1, 0),
+	SOC_DAPM_SINGLE_AUTODISABLE("DL3_CH2", AFE_CONN2, 8, 1, 0),
+	SOC_DAPM_SINGLE_AUTODISABLE("ADDA_UL_CH2", AFE_CONN2, 4, 1, 0),
+	SOC_DAPM_SINGLE_AUTODISABLE("ADDA_UL_CH1", AFE_CONN2, 3, 1, 0),
+	SOC_DAPM_SINGLE_AUTODISABLE("PCM_1_CAP_CH1", AFE_CONN4, 0, 1, 0),
+	SOC_DAPM_SINGLE_AUTODISABLE("PCM_2_CAP_CH1", AFE_CONN2, 9, 1, 0),
+	SOC_DAPM_SINGLE_AUTODISABLE("PCM_1_CAP_CH2", AFE_CONN4, 1, 1, 0),
+	SOC_DAPM_SINGLE_AUTODISABLE("PCM_2_CAP_CH2", AFE_CONN2, 9, 1, 0),
 };
 
 static int mtk_adda_ul_event(struct snd_soc_dapm_widget *w,
@@ -102,6 +99,10 @@ static const struct snd_soc_dapm_widget mtk_dai_adda_widgets[] = {
 			      DL_2_SRC_ON_TMP_CTL_PRE_SFT, 0,
 			      NULL, 0),
 
+	SND_SOC_DAPM_SUPPLY_S("ADDA I2S1 Enable", SUPPLY_SEQ_ADDA_DL_ON,
+			      AFE_I2S_CON1, 0, 0,
+			      NULL, 0),
+
 	SND_SOC_DAPM_SUPPLY_S("ADDA Capture Enable", SUPPLY_SEQ_ADDA_UL_ON,
 			      AFE_ADDA_UL_SRC_CON0,
 			      UL_SRC_ON_TMP_CTL_SFT, 0,
@@ -119,12 +120,13 @@ static const struct snd_soc_dapm_widget mtk_dai_adda_widgets[] = {
 			      AUDIO_TOP_CON0, PDN_ADC_SFT, 1,
 			      NULL, 0),
 
-	SND_SOC_DAPM_CLOCK_SUPPLY("mtkaif_26m_clk"),
-	/* audsys gates needed by the ADDA (MTKAIF) block on MT6755 */
-	SND_SOC_DAPM_CLOCK_SUPPLY("aud_afe_clk"),
-	SND_SOC_DAPM_CLOCK_SUPPLY("aud_dac_clk"),
-	SND_SOC_DAPM_CLOCK_SUPPLY("aud_adc_clk"),
-	SND_SOC_DAPM_CLOCK_SUPPLY("aud_apll22m_clk"),
+	/* AUDIO_TOP_CON0 clock gates (no separate audsys CCF node on MT6755) */
+	SND_SOC_DAPM_SUPPLY_S("aud_afe_clk", SUPPLY_SEQ_AUD_TOP_PDN,
+			      AUDIO_TOP_CON0, PDN_AFE_SFT, 1,
+			      NULL, 0),
+	SND_SOC_DAPM_SUPPLY_S("aud_apll22m_clk", SUPPLY_SEQ_AUD_TOP_PDN,
+			      AUDIO_TOP_CON0, PDN_22M_SFT, 1,
+			      NULL, 0),
 };
 
 static const struct snd_soc_dapm_route mtk_dai_adda_routes[] = {
@@ -147,6 +149,7 @@ static const struct snd_soc_dapm_route mtk_dai_adda_routes[] = {
 	/* adda enable */
 	{"ADDA Playback", NULL, "ADDA Enable"},
 	{"ADDA Playback", NULL, "ADDA Playback Enable"},
+	{"ADDA Playback", NULL, "ADDA I2S1 Enable"},
 	{"ADDA Capture", NULL, "ADDA Enable"},
 	{"ADDA Capture", NULL, "ADDA Capture Enable"},
 
@@ -156,8 +159,7 @@ static const struct snd_soc_dapm_route mtk_dai_adda_routes[] = {
 	{"ADDA Capture", NULL, "aud_adc_clk"},
 
 	/* audsys / MTKAIF clocks */
-	{"ADDA Playback", NULL, "mtkaif_26m_clk"},
-	{"ADDA Capture", NULL, "mtkaif_26m_clk"},
+
 	{"ADDA Playback", NULL, "aud_afe_clk"},
 	{"ADDA Capture", NULL, "aud_afe_clk"},
 	{"ADDA Playback", NULL, "aud_apll22m_clk"},
@@ -224,6 +226,21 @@ static int mtk_dai_adda_hw_params(struct snd_pcm_substream *substream,
 
 		regmap_write(afe->regmap, AFE_ADDA_DL_SRC2_CON0, dl_src2_con0);
 		regmap_write(afe->regmap, AFE_ADDA_DL_SRC2_CON1, dl_src2_con1);
+
+		/*
+		 * MT6755 requires internal I2S_OUT_DAC (AFE_I2S_CON1) to be
+		 * configured to feed O03/O04 into ADDA_DL_SRC2.
+		 */
+		{
+			unsigned int i2s_con1;
+
+			i2s_con1 = (mt6755_general_rate_transform(afe->dev, rate) << 8) |
+				   BIT(3); /* I2S format */
+			if (params_width(params) > 16)
+				i2s_con1 |= BIT(1); /* 32-bit word length */
+			regmap_update_bits(afe->regmap, AFE_I2S_CON1, ~BIT(0),
+					   i2s_con1);
+		}
 	} else {
 		unsigned int voice_mode = 0;
 		unsigned int ul_src_con0 = 0;	/* default value */
