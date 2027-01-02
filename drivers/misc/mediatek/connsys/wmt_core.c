@@ -170,11 +170,13 @@ static const u8 wmt_patch_evt[] = { 0x02, 0x01, 0x01, 0x00, 0x00 };
  */
 static const u8 wmt_patch_region_old_cmd[] = {
 	0x01, 0x08, 0x10, 0x00, 0x01, 0x01, 0x00, 0x01,
-	0x40, 0x02, 0x09, 0x02, 0xff, 0xff, 0xff, 0xff,
+	0x40, 0x02, 0x09, 0x02, 0x00, 0x00, 0x00, 0x00,
+	0xff, 0xff, 0xff, 0xff,
 };
 static const u8 wmt_patch_region_6797_cmd[] = {
 	0x01, 0x08, 0x10, 0x00, 0x01, 0x01, 0x00, 0x01,
-	0x08, 0x05, 0x0b, 0x02, 0xff, 0xff, 0xff, 0xff,
+	0x08, 0x05, 0x0b, 0x02, 0x00, 0x00, 0x00, 0x00,
+	0xff, 0xff, 0xff, 0xff,
 };
 static const u8 wmt_patch_addr_evt[] = {
 	0x02, 0x08, 0x04, 0x00, 0x00, 0x00, 0x00, 0x01
@@ -182,7 +184,7 @@ static const u8 wmt_patch_addr_evt[] = {
 /* "P" (second) part of the patch: RAM address of the segment */
 static u8 wmt_patch_p_addr_cmd[] = {
 	0x01, 0x08, 0x10, 0x00, 0x01, 0x01, 0x00, 0x01,
-	0xc4, 0x04, 0x09, 0x02, 0x00, 0x3f, 0x00, 0x01,
+	0xc8, 0x04, 0x09, 0x02, 0x00, 0x3f, 0x00, 0x01,
 	0xff, 0xff, 0xff, 0xff,
 };
 static const u8 wmt_patch_p_addr_evt[] = {
@@ -203,7 +205,7 @@ static const u8 wmt_patch_p_addr_evt[] = {
  * Note there is no separate symbol-type field: the body follows the 26 byte
  * header directly.
  */
-#define WMT_PATCH_HDR_LEN	26
+#define WMT_PATCH_HDR_LEN	28
 #define WMT_PATCH_FRAG_1ST	0x1
 #define WMT_PATCH_FRAG_MID	0x2
 #define WMT_PATCH_FRAG_LAST	0x3
@@ -226,6 +228,18 @@ static const u8 wmt_patch_p_addr_evt[] = {
  */
 int connsys_wmt_send(struct connsys_dev *cd, const u8 *cmd, size_t len)
 {
+	struct wmt_engine *w = &cd->wmt;
+
+	/*
+	 * Discard any stale unsolicited WMT event (e.g. opcode 0x16 async MCU
+	 * notification) before issuing a new synchronous command so the reply
+	 * cannot be shifted off-by-one.
+	 */
+	spin_lock_bh(&w->evt_lock);
+	w->evt_valid = false;
+	w->evt_len = 0;
+	spin_unlock_bh(&w->evt_lock);
+
 	return connsys_stp_send(cd, CONNSYS_STP_WMT, cmd, len);
 }
 
@@ -265,6 +279,31 @@ int connsys_wmt_recv(struct connsys_dev *cd, u8 *buf, size_t len,
 	spin_unlock_bh(&w->evt_lock);
 
 	return ret;
+}
+
+static int connsys_wmt_recv_opcode(struct connsys_dev *cd, u8 opcode,
+				   u8 *buf, size_t len, unsigned long timeout)
+{
+	unsigned long deadline = jiffies + timeout;
+	int ret;
+
+	for (;;) {
+		unsigned long rem = time_before(jiffies, deadline) ?
+				    deadline - jiffies : 0;
+		if (!rem)
+			return 0;
+
+		ret = connsys_wmt_recv(cd, buf, len, rem);
+		if (ret <= 0)
+			return ret;
+
+		if (ret >= 2 && buf[0] == 0x02 && buf[1] == opcode)
+			return ret;
+
+		dev_info(cd->dev,
+			 "WMT skipping unsolicited event (want 0x%02x, got %d B): %*ph\n",
+			 opcode, ret, min(ret, 24), buf);
+	}
 }
 
 void connsys_wmt_abort(struct connsys_dev *cd)
@@ -337,7 +376,10 @@ int connsys_wmt_send_script(struct connsys_dev *cd,
 		if (ret < 0)
 			return ret;
 
-		ret = connsys_wmt_recv(cd, evt, sizeof(evt),
+		ret = (script[i].cmd_len >= 2) ?
+		      connsys_wmt_recv_opcode(cd, script[i].cmd[1], evt,
+					      sizeof(evt), CONNSYS_CTRL_TIMEOUT) :
+		      connsys_wmt_recv(cd, evt, sizeof(evt),
 				       CONNSYS_CTRL_TIMEOUT);
 		if (ret <= 0) {
 			dev_err(cd->dev, "WMT %s: no event (%d)\n",
@@ -347,6 +389,18 @@ int connsys_wmt_send_script(struct connsys_dev *cd,
 		if (script[i].evt_len &&
 		    (ret != script[i].evt_len ||
 		     memcmp(evt, script[i].evt, ret))) {
+			/*
+			 * MT6755 RF calibration (opcode 0x14) returns a large
+			 * variable-length calibration blob starting with 02 14
+			 * (stock wmt_core.c skips exact match for opcode 0x14).
+			 */
+			if (script[i].cmd_len >= 2 && script[i].cmd[1] == 0x14 &&
+			    ret >= 2 && evt[0] == 0x02 && evt[1] == 0x14) {
+				dev_info(cd->dev,
+					 "WMT %s: calibration complete (evt %02x %02x %02x %02x)\n",
+					 script[i].name, evt[0], evt[1], evt[2], evt[3]);
+				continue;
+			}
 			dev_warn(cd->dev,
 				 "WMT %s: unexpected event %02x %02x %02x %02x\n",
 				 script[i].name, evt[0], evt[1], evt[2], evt[3]);
@@ -391,7 +445,8 @@ int connsys_wmt_reg_write(struct connsys_dev *cd, u32 addr, u32 val,
 	if (ret < 0)
 		return ret;
 
-	ret = connsys_wmt_recv(cd, evt, sizeof(evt), CONNSYS_CTRL_TIMEOUT);
+	ret = connsys_wmt_recv_opcode(cd, 0x08, evt, sizeof(evt),
+				      CONNSYS_CTRL_TIMEOUT);
 	if (ret <= 0) {
 		dev_err(cd->dev, "WMT reg %s: no event\n", name);
 		return ret ?: -ETIMEDOUT;
@@ -520,25 +575,7 @@ static int connsys_patch_set_region(struct connsys_dev *cd)
 		return -EPROTO;
 	}
 
-	/* The vendor driver pushes four "address" vAddrs for BT, GPS,
-	 * Wi-Fi and the WMT part itself; the MCU accepts them in order. */
-	for (i = 0; i < 4; i++) {
-		u8 addr = wmt_patch_p_addr_cmd[12 + 2] + i;
-
-		wmt_patch_p_addr_cmd[12] = addr;
-		ret = connsys_wmt_send(cd, wmt_patch_p_addr_cmd,
-				       sizeof(wmt_patch_p_addr_cmd));
-		if (ret < 0)
-			return ret;
-		ret = connsys_wmt_recv(cd, evt, sizeof(evt),
-				       CONNSYS_CTRL_TIMEOUT);
-		if (ret != sizeof(wmt_patch_p_addr_evt) ||
-		    memcmp(evt, wmt_patch_p_addr_evt, ret)) {
-			dev_err(cd->dev, "patch vAddr %d rejected\n", i);
-			return -EPROTO;
-		}
-	}
-
+	(void)i;
 	return 0;
 }
 
@@ -633,10 +670,6 @@ int connsys_patch_load(struct connsys_dev *cd)
 		return -ENOENT;
 	}
 
-	ret = connsys_patch_set_region(cd);
-	if (ret)
-		return ret;
-
 	/* speed up the download: MCU PLL to 138.67 MHz */
 	table[0] = (struct connsys_script) {
 		wmt_mcu_clk_en_cmd, sizeof(wmt_mcu_clk_en_cmd),
@@ -653,9 +686,21 @@ int connsys_patch_load(struct connsys_dev *cd)
 	for (i = 0; i < w->patch_count; i++) {
 		if (!w->patches[i])
 			continue;
+		ret = connsys_patch_set_region(cd);
+		if (ret)
+			return ret;
 		ret = connsys_patch_download(cd, i, w->patches[i]);
 		if (ret)
 			return ret;
+		table[0] = (struct connsys_script) {
+			wmt_reset_cmd, sizeof(wmt_reset_cmd),
+			wmt_reset_evt, sizeof(wmt_reset_evt), "wmt reset",
+		};
+		ret = connsys_wmt_send_script(cd, table, 1);
+		if (ret) {
+			dev_err(cd->dev, "patch %d WMT reset failed: %d\n", i, ret);
+			return ret;
+		}
 	}
 
 	table[0] = (struct connsys_script) {
@@ -686,7 +731,8 @@ static int connsys_wmt_query_stp(struct connsys_dev *cd)
 	if (ret < 0)
 		return ret;
 
-	ret = connsys_wmt_recv(cd, evt, sizeof(evt), CONNSYS_CTRL_TIMEOUT);
+	ret = connsys_wmt_recv_opcode(cd, 0x04, evt, sizeof(evt),
+				      CONNSYS_CTRL_TIMEOUT);
 	if (ret <= 0) {
 		dev_err(cd->dev, "MCU does not answer the STP query\n");
 		return ret ?: -ETIMEDOUT;
@@ -734,20 +780,31 @@ int connsys_wmt_power_on(struct connsys_dev *cd)
 	if (ret)
 		return ret;
 
-	/* 1. STP configuration */
+	/* 1. Initial ROM handshake runs in raw (non-STP) mode until SET_STP succeeds */
+	connsys_stp_set_mand(cd, true);
+
 	ret = connsys_wmt_query_stp(cd);
-	if (ret)
+	if (ret) {
+		connsys_stp_set_mand(cd, false);
 		goto err_out;
+	}
 
 	table[0] = (struct connsys_script) {
 		wmt_set_stp_cmd, sizeof(wmt_set_stp_cmd),
 		wmt_set_stp_evt, sizeof(wmt_set_stp_evt), "set stp",
 	};
 	ret = connsys_wmt_send_script(cd, table, 1);
+	connsys_stp_set_mand(cd, false);
 	if (ret) {
 		dev_err(cd->dev, "cannot enable full STP mode: %d\n", ret);
 		goto err_out;
 	}
+
+	/* Wait for MCU to switch to full STP, then verify framed STP + CRC16 */
+	msleep(10);
+	ret = connsys_wmt_query_stp(cd);
+	if (ret)
+		goto err_out;
 	msleep(10);
 
 	/* 2. power-on regulators */
@@ -873,26 +930,36 @@ void connsys_wmt_power_off(struct connsys_dev *cd)
 static int connsys_wmt_func_ctrl(struct connsys_dev *cd, unsigned int func,
 				 bool on)
 {
-	u8 cmd[] = { 0x01, 0x10, 0x02, 0x00, 0x00, 0x00 };
+	/*
+	 * Stock MTK WMT OPCODE_FUNC_CTRL = 0x06:
+	 *   cmd = { 0x01, 0x06, 0x02, 0x00, WMTDRV_TYPE_* (0=BT,1=FM,2=GPS,3=WIFI), on }
+	 *   evt = { 0x02, 0x06, 0x01, 0x00, status (0=OK) }
+	 */
+	u8 cmd[] = { 0x01, 0x06, 0x02, 0x00, 0x00, 0x00 };
 	u8 evt[16];
 	int ret;
 
-	if (func >= WMT_FUNC_MAX || func == WMT_FUNC_FM)
+	if (func >= WMT_FUNC_MAX)
 		return -EINVAL;
 
-	cmd[4] = 0x01 + func;
+	cmd[4] = (u8)func;
 	cmd[5] = on ? 0x01 : 0x00;
 
 	ret = connsys_wmt_send(cd, cmd, sizeof(cmd));
 	if (ret < 0)
 		return ret;
 
-	ret = connsys_wmt_recv(cd, evt, sizeof(evt), CONNSYS_CTRL_TIMEOUT);
-	if (ret <= 0)
-		return ret ?: -ETIMEDOUT;
-	if (evt[4]) {
-		dev_err(cd->dev, "MCU rejected function %u %s (0x%02x)\n",
-			func, on ? "on" : "off", evt[4]);
+	ret = connsys_wmt_recv_opcode(cd, 0x06, evt, sizeof(evt),
+				      CONNSYS_CTRL_TIMEOUT);
+	if (ret < 5) {
+		dev_err(cd->dev, "WMT func %u %s: bad/timeout event (%d)\n",
+			func, on ? "on" : "off", ret);
+		return ret < 0 ? ret : -ETIMEDOUT;
+	}
+	if (evt[0] != 0x02 || evt[1] != 0x06 || evt[4] != 0x00) {
+		dev_err(cd->dev, "MCU rejected function %u %s (%02x %02x %02x %02x %02x)\n",
+			func, on ? "on" : "off",
+			evt[0], evt[1], evt[2], evt[3], evt[4]);
 		return -EIO;
 	}
 

@@ -23,6 +23,7 @@
 #include <linux/of_irq.h>
 #include <linux/of_reserved_mem.h>
 #include <linux/platform_device.h>
+#include <linux/arm-smccc.h>
 #include <linux/pm_runtime.h>
 #include <linux/regmap.h>
 #include <linux/reset.h>
@@ -479,7 +480,7 @@ int connsys_emi_setup(struct connsys_dev *cd)
 	const struct connsys_soc_data *soc = cd->soc;
 	struct device_node *rmem_np;
 	struct reserved_mem *rmem;
-	u32 base = 0, val;
+	u32 base = 0, size = 0, val;
 	int ret;
 
 	lockdep_assert_held(&cd->lock);
@@ -491,13 +492,39 @@ int connsys_emi_setup(struct connsys_dev *cd)
 		if (!rmem)
 			return -EPROBE_DEFER;
 		base = lower_32_bits(rmem->base);
+		size = lower_32_bits(rmem->size);
 	}
 
 	ret = of_reserved_mem_device_init(cd->dev);
-	if (ret && ret != -ENODEV)
+	if (ret && ret != -ENODEV && ret != -EINVAL)
 		return ret;
 
 	if (base) {
+		if (soc->family == CONNSYS_FW_FAMILY_MT6755 && size >= SZ_1M) {
+			struct arm_smccc_res smc_res;
+			void __iomem *emi_va;
+
+			/*
+			 * Unlock EMI-MPU region 13 via ATF SMC
+			 * (MTK_SIP_KERNEL_EMIMPU_SET = 0x82000209):
+			 * D0(AP)=NO_PROTECTION, D2(CONNSYS)=NO_PROTECTION,
+			 * others=FORBIDDEN -> (13<<27) | 0x00B6DA28.
+			 */
+			arm_smccc_smc(0x82000209,
+				      base + SZ_512K,
+				      base + size - 1,
+				      0x68B6DA28UL,
+				      0, 0, 0, 0, &smc_res);
+			dev_info(cd->dev, "CONNSYS EMI-MPU SMC region13 [0x%x..0x%x] ret=%ld\n",
+				 base + SZ_512K, base + size - 1, smc_res.a0);
+
+			emi_va = ioremap_wc(base + SZ_512K, 343 * SZ_1K);
+			if (emi_va) {
+				memset_io(emi_va, 0, 343 * SZ_1K);
+				iounmap(emi_va);
+			}
+		}
+
 		val = ((base >> soc->emi_map_shift) & soc->emi_map_mask) |
 		      soc->emi_map_en_bit;
 		ret = regmap_update_bits(cd->infracfg, soc->emi_map_off,
@@ -507,7 +534,7 @@ int connsys_emi_setup(struct connsys_dev *cd)
 			return ret;
 	}
 
-	dev_dbg(cd->dev, "CONNSYS EMI window at 0x%08x\n", base);
+	dev_info(cd->dev, "CONNSYS EMI window at 0x%08x (size 0x%x)\n", base, size);
 	return 0;
 }
 
@@ -560,6 +587,7 @@ void connsys_release_firmware(const struct firmware *fw)
 #define BTIF_FIFOCTRL_CLR_TX		BIT(2)
 
 #define BTIF_LSR_DR			BIT(0)
+#define BTIF_LSR_OE			BIT(1)
 #define BTIF_LSR_THRE			BIT(5)
 
 #define BTIF_TRI_LVL_TX(x)		(((x) & 0xf) << 0)
@@ -596,8 +624,10 @@ int connsys_btif_chip_reset(struct connsys_dev *cd)
 		return 0;
 
 	btif_wr(cd, BTIF_FAKELCR_OFF, 0);
-	btif_wr(cd, BTIF_FIFOCTRL_OFF,
-		BTIF_FIFOCTRL_CLR_RX | BTIF_FIFOCTRL_CLR_TX);
+	btif_wr(cd, BTIF_FIFOCTRL_OFF, BTIF_FIFOCTRL_CLR_RX);
+	btif_wr(cd, BTIF_FIFOCTRL_OFF, 0);
+	btif_wr(cd, BTIF_FIFOCTRL_OFF, BTIF_FIFOCTRL_CLR_TX);
+	btif_wr(cd, BTIF_FIFOCTRL_OFF, 0);
 	btif_wr(cd, BTIF_IER_OFF, 0);
 	btif_wr(cd, BTIF_SLEEP_EN_OFF, 0);
 
@@ -620,13 +650,20 @@ int connsys_btif_open(struct connsys_dev *cd)
 		return -ENODEV;
 
 	btif_wr(cd, BTIF_FAKELCR_OFF, 0);
-	btif_wr(cd, BTIF_FIFOCTRL_OFF,
-		BTIF_FIFOCTRL_CLR_RX | BTIF_FIFOCTRL_CLR_TX);
+	/* Enable BTIF new handshake mode (required by MT6755 CONNSYS ROM) */
+	btif_wr(cd, BTIF_HANDSHAKE_OFF, 1);
+	/* Pulse CLR_RX and CLR_TX high then low (bits are level-held, not self-clearing) */
+	btif_wr(cd, BTIF_FIFOCTRL_OFF, BTIF_FIFOCTRL_CLR_RX);
+	btif_wr(cd, BTIF_FIFOCTRL_OFF, 0);
+	btif_wr(cd, BTIF_FIFOCTRL_OFF, BTIF_FIFOCTRL_CLR_TX);
+	btif_wr(cd, BTIF_FIFOCTRL_OFF, 0);
 	btif_wr(cd, BTIF_RTOCNT_OFF, BTIF_RX_TIMEOUT_COUNT);
 	btif_wr(cd, BTIF_TRI_LVL_OFF,
 		BTIF_TRI_LVL_TX(CONNSYS_BTIF_TX_FIFO / 2) | BTIF_TRI_LVL_RX(1));
+	btif_wr(cd, BTIF_DMA_EN_OFF, BIT(2)); /* AUTORST_EN, PIO TX/RX */
 	btif_wr(cd, BTIF_WAT_TIME_OFF, 0);
-	btif_wr(cd, BTIF_HANDSHAKE_OFF, 0);
+	kfifo_reset(&cd->btif_rx_fifo);
+	WRITE_ONCE(cd->btif_last_activity, 0);
 	btif_wr(cd, BTIF_SLEEP_EN_OFF, 0);
 	btif_wr(cd, BTIF_IER_OFF, BTIF_IER_RXFEN);
 
@@ -656,18 +693,27 @@ void connsys_btif_close(struct connsys_dev *cd)
  */
 int connsys_btif_tx(struct connsys_dev *cd, const u8 *data, size_t len)
 {
+	unsigned long last;
 	size_t i;
 	u32 val;
 
 	if (!cd->btif)
 		return -ENODEV;
 
+	/*
+	 * Only pulse the 60 us wakeup edge when BTIF has been idle; during
+	 * active A2DP/HCI bursts the CONNSYS MCU is already awake and
+	 * pulsing on every 4-byte STP ACK stalls the RX worker.
+	 */
+	last = READ_ONCE(cd->btif_last_activity);
+	if (!last || time_after(jiffies, last + msecs_to_jiffies(20))) {
+		btif_wr(cd, BTIF_WAK_OFF, 0);
+		udelay(60);
+		btif_wr(cd, BTIF_WAK_OFF, BTIF_WAK_WAKE);
+	}
+
 	for (i = 0; i < len; i++) {
 		int spin = 1000;
-
-		/* wake the MCU side out of deep sleep before the burst */
-		if (!i)
-			btif_wr(cd, BTIF_WAK_OFF, BTIF_WAK_WAKE);
 
 		while (spin--) {
 			val = btif_rd(cd, BTIF_LSR_OFF);
@@ -682,23 +728,49 @@ int connsys_btif_tx(struct connsys_dev *cd, const u8 *data, size_t len)
 		btif_wr(cd, BTIF_THR_OFF, data[i]);
 	}
 
+	WRITE_ONCE(cd->btif_last_activity, jiffies);
 	return 0;
 }
 
 irqreturn_t connsys_btif_isr(int irq, void *data)
 {
 	struct connsys_dev *cd = data;
+	bool got = false;
+	u32 lsr;
 
-	/* mask the RX interrupt until the work item re-arms it */
-	if (cd->btif)
-		btif_wr(cd, BTIF_IER_OFF, 0);
-	schedule_work(&cd->rx_work);
+	if (!cd->btif)
+		return IRQ_NONE;
+
+	/*
+	 * Drain the 8-byte hardware RX FIFO directly in hard IRQ into the
+	 * 64 KiB SPSC kfifo so A2DP ACL bursts never overrun while the
+	 * worker thread is scheduled.
+	 */
+	while ((lsr = btif_rd(cd, BTIF_LSR_OFF)) & BTIF_LSR_DR) {
+		u8 b = btif_rd(cd, BTIF_RBR_OFF);
+
+		if (lsr & BTIF_LSR_OE)
+			dev_warn_ratelimited(cd->dev, "BTIF RX FIFO overrun\n");
+		if (!kfifo_put(&cd->btif_rx_fifo, b))
+			dev_warn_ratelimited(cd->dev, "BTIF RX kfifo full\n");
+		got = true;
+	}
+
+	if (!got) {
+		btif_rd(cd, BTIF_IIR_OFF);
+	} else {
+		WRITE_ONCE(cd->btif_last_activity, jiffies);
+		if (cd->rx_wq)
+			queue_work(cd->rx_wq, &cd->rx_work);
+		else
+			schedule_work(&cd->rx_work);
+	}
 
 	return IRQ_HANDLED;
 }
 
 /**
- * connsys_btif_rx - drain the BTIF RX FIFO
+ * connsys_btif_rx - pop received BTIF bytes buffered by the hard IRQ
  *
  * @cd: CONSYS device
  * @buf: destination buffer
@@ -706,24 +778,10 @@ irqreturn_t connsys_btif_isr(int irq, void *data)
  */
 size_t connsys_btif_rx(struct connsys_dev *cd, u8 *buf, size_t len)
 {
-	size_t n = 0;
-	u32 val;
-
 	if (!cd->btif)
 		return 0;
 
-	while (n < len && (val = btif_rd(cd, BTIF_LSR_OFF)) &
-			  BTIF_LSR_DR)
-		buf[n++] = btif_rd(cd, BTIF_RBR_OFF);
-
-	/* reading LSR once clears the timeout condition on the FIFO */
-	if (!n)
-		btif_rd(cd, BTIF_IIR_OFF);
-
-	if (n < len)
-		btif_wr(cd, BTIF_IER_OFF, BTIF_IER_RXFEN);
-
-	return n;
+	return kfifo_out(&cd->btif_rx_fifo, buf, len);
 }
 
 

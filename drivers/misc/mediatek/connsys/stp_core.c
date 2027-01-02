@@ -28,7 +28,7 @@
  * are four-byte frames with a zero length, exactly like the vendor driver.
  */
 
-#include <linux/crc-itu-t.h>
+#include <linux/crc16.h>
 #include <linux/jiffies.h>
 #include <linux/kfifo.h>
 #include <linux/slab.h>
@@ -61,18 +61,20 @@ static int stp_flush_locked(struct connsys_dev *cd, struct stp_engine *stp)
 	size_t off;
 	int ret;
 
-	if (!stp->tx_len || stp->barrier)
+	if (stp->tx_sent >= stp->tx_len || stp->barrier)
 		return 0;
 
-	for (off = 0; off < stp->tx_len;) {
+	for (off = stp->tx_sent; off < stp->tx_len;) {
 		size_t chunk = min_t(size_t, stp->tx_len - off, 64);
 
 		ret = connsys_btif_tx(cd, stp->tx_buf + off, chunk);
-		if (ret)
+		if (ret) {
+			stp->tx_sent = off;
 			return ret;
+		}
 		off += chunk;
 	}
-	stp->tx_len = 0;
+	stp->tx_sent = stp->tx_len;
 
 	return 0;
 }
@@ -85,10 +87,10 @@ static void stp_send_ack(struct connsys_dev *cd, struct stp_engine *stp,
 	if (stp->barrier || !cd->btif)
 		return;
 
-	frame[0] = STP_SYNC | ack;
-	frame[1] = CONNSYS_STP_STP << 4;
-	frame[2] = 0;
-	frame[3] = frame[0] + frame[1] + frame[2];
+	frame[0] = STP_SYNC | (ack & 0x07);
+	frame[1] = 0x00;
+	frame[2] = 0x00;
+	frame[3] = (frame[0] + frame[1] + frame[2]) & 0xff;
 	connsys_btif_tx(cd, frame, sizeof(frame));
 }
 
@@ -112,15 +114,19 @@ static void stp_retry_work(struct work_struct *work)
 			dev_err(cd->dev, "STP link stalled, resetting\n");
 			stp->retries = 0;
 			stp->inflight = 0;
+			stp->tx_len = 0;
+			stp->tx_sent = 0;
 			stp->seq = 0;
-			stp->ack = 0;
+			stp->ack = 7;
+			stp->rx_ack = 7;
+		} else {
+			dev_warn_ratelimited(cd->dev,
+					     "STP timeout, replaying %u frame(s)\n",
+					     stp->inflight);
+			stp->tx_sent = 0;
+			stp_flush_locked(cd, stp);
+			mod_timer(&stp->timer, jiffies + STP_TX_TIMEOUT);
 		}
-		dev_warn_ratelimited(cd->dev,
-				     "STP timeout, replaying %u frame(s)\n",
-				     stp->inflight);
-		stp->tx_len = 0;
-		stp_flush_locked(cd, stp);
-		mod_timer(&stp->timer, jiffies + STP_TX_TIMEOUT);
 	}
 	spin_unlock_irqrestore(&stp->tx_lock, flags);
 }
@@ -188,17 +194,23 @@ void connsys_rx_work(struct work_struct *work)
 {
 	struct connsys_dev *cd = container_of(work, struct connsys_dev,
 					      rx_work);
-	u8 *buf;
+	u8 *buf = cd->btif_rx_chunk;
 	size_t n;
 
-	buf = kmalloc(CONNSYS_RX_CHUNK, GFP_KERNEL);
 	if (!buf)
 		return;
 
-	while ((n = connsys_btif_rx(cd, buf, CONNSYS_RX_CHUNK)))
-		connsys_stp_input(cd, buf, n);
+	while ((n = connsys_btif_rx(cd, buf, CONNSYS_RX_CHUNK))) {
+		static unsigned int rx_log_cnt;
 
-	kfree(buf);
+		if (rx_log_cnt < 12) {
+			rx_log_cnt++;
+			dev_info(cd->dev, "BTIF RX[%u] (%zu B, mand=%d): %*ph\n",
+				 rx_log_cnt, n, cd->stp.mand_mode,
+				 (int)min_t(size_t, n, 16), buf);
+		}
+		connsys_stp_input(cd, buf, n);
+	}
 }
 
 void connsys_stp_set_barrier(struct connsys_dev *cd, bool on)
@@ -213,6 +225,26 @@ void connsys_stp_set_barrier(struct connsys_dev *cd, bool on)
 	spin_unlock_irqrestore(&stp->tx_lock, flags);
 }
 
+void connsys_stp_set_mand(struct connsys_dev *cd, bool on)
+{
+	struct stp_engine *stp = &cd->stp;
+	unsigned long flags;
+
+	spin_lock_irqsave(&stp->tx_lock, flags);
+	stp->mand_mode = on;
+	stp->seq = 0;
+	stp->ack = 7;
+	stp->rx_ack = 7;
+	stp->inflight = 0;
+	stp->retries = 0;
+	stp->tx_len = 0;
+	stp->tx_sent = 0;
+	timer_delete(&stp->timer);
+	stp->parser.state = STP_RX_SYNC;
+	stp->parser.hdr_pos = 0;
+	spin_unlock_irqrestore(&stp->tx_lock, flags);
+}
+
 void connsys_stp_reset(struct connsys_dev *cd)
 {
 	struct stp_engine *stp = &cd->stp;
@@ -221,10 +253,12 @@ void connsys_stp_reset(struct connsys_dev *cd)
 
 	spin_lock_irqsave(&stp->tx_lock, flags);
 	stp->seq = 0;
-	stp->ack = 0;
+	stp->ack = 7;
+	stp->rx_ack = 7;
 	stp->inflight = 0;
 	stp->retries = 0;
 	stp->tx_len = 0;
+	stp->tx_sent = 0;
 	timer_delete(&stp->timer);
 	spin_unlock_irqrestore(&stp->tx_lock, flags);
 
@@ -266,17 +300,37 @@ int connsys_stp_send(struct connsys_dev *cd, u8 type, const u8 *data,
 	if (!frame)
 		return -ENOMEM;
 
-	crc = crc_itu_t(0, data, len);
+	if (stp->mand_mode) {
+		/* MTKSTP_BTIF_MAND_MODE: 0x80 hdr, hdr[3]=0x00, crc=0x0000, no ACK */
+		frame[0] = STP_SYNC;
+		frame[1] = (type << 4) | ((len >> 8) & 0x0f);
+		frame[2] = len & 0xff;
+		frame[3] = 0x00;
+		memcpy(frame + STP_HDR_LEN, data, len);
+		frame[STP_HDR_LEN + len] = 0x00;
+		frame[STP_HDR_LEN + len + 1] = 0x00;
 
-	frame[0] = STP_SYNC | (stp->seq << 3) | stp->ack;
+		spin_lock_irqsave(&stp->tx_lock, flags);
+		if (stp->barrier)
+			ret = -EAGAIN;
+		else
+			ret = connsys_btif_tx(cd, frame, flen) ?: (int)len;
+		spin_unlock_irqrestore(&stp->tx_lock, flags);
+		kfree(frame);
+		return ret;
+	}
+
+	crc = crc16(0, data, len);
+
+	spin_lock_irqsave(&stp->tx_lock, flags);
+
+	frame[0] = STP_SYNC | (stp->seq << 3) | stp->rx_ack;
 	frame[1] = (type << 4) | ((len >> 8) & 0x0f);
 	frame[2] = len & 0xff;
 	frame[3] = (frame[0] + frame[1] + frame[2]) & 0xff;
 	memcpy(frame + STP_HDR_LEN, data, len);
 	frame[STP_HDR_LEN + len] = crc & 0xff;
 	frame[STP_HDR_LEN + len + 1] = crc >> 8;
-
-	spin_lock_irqsave(&stp->tx_lock, flags);
 
 	if (stp->barrier) {
 		ret = -EAGAIN;
@@ -316,27 +370,47 @@ static void stp_process_frame(struct connsys_dev *cd, const u8 *payload,
 {
 	struct stp_engine *stp = &cd->stp;
 	unsigned long flags;
+	u8 seq = stp->parser.seq;
 	u8 ack = stp->parser.ack;
 	u8 type = stp->parser.type;
 	unsigned int acked;
+	u8 send_ack_val = 0;
+	bool dup = false;
 
-	spin_lock_irqsave(&stp->tx_lock, flags);
-	if (stp->inflight) {
-		acked = (ack - stp->ack) & 0x07;
-		if (acked > stp->inflight)
-			acked = stp->inflight;
-		stp->inflight -= acked;
-		stp->ack = ack;
-		stp->retries = 0;
-		stp->tx_len = 0;
+	if (!stp->mand_mode) {
+		spin_lock_irqsave(&stp->tx_lock, flags);
+		if (stp->inflight) {
+			acked = (ack - stp->ack) & 0x07;
+			if (acked > stp->inflight)
+				acked = stp->inflight;
+			if (acked) {
+				stp->inflight -= acked;
+				stp->ack = ack;
+				stp->retries = 0;
+				if (!stp->inflight) {
+					stp->tx_len = 0;
+					stp->tx_sent = 0;
+				}
+			}
+		}
+		if (len) {
+			if (seq == ((stp->rx_ack + 1) & 0x07)) {
+				stp->rx_ack = seq;
+			} else {
+				dup = true;
+			}
+			send_ack_val = stp->rx_ack;
+		}
+		if (stp->inflight)
+			mod_timer(&stp->timer, jiffies + STP_TX_TIMEOUT);
+		else
+			timer_delete(&stp->timer);
+		if (len)
+			stp_send_ack(cd, stp, send_ack_val);
+		spin_unlock_irqrestore(&stp->tx_lock, flags);
+		if (dup)
+			return;
 	}
-	if (stp->inflight)
-		mod_timer(&stp->timer, jiffies + STP_TX_TIMEOUT);
-	else
-		timer_delete(&stp->timer);
-	spin_unlock_irqrestore(&stp->tx_lock, flags);
-
-	stp_send_ack(cd, stp, ack);
 
 	if (!len)
 		return;
@@ -354,9 +428,13 @@ static void stp_process_frame(struct connsys_dev *cd, const u8 *payload,
 	}
 
 	/* Packets of a closed channel are dropped, like the vendor driver. */
-	if (type == CONNSYS_STP_BT && !test_bit(CONNSYS_STP_BT, &cd->funcs)) {
-		dev_dbg_ratelimited(cd->dev, "BT packet with BT off\n");
-		return;
+	if (type == CONNSYS_STP_BT) {
+		if (!test_bit(CONNSYS_STP_BT, &cd->funcs)) {
+			dev_dbg_ratelimited(cd->dev, "BT packet with BT off\n");
+			return;
+		}
+		if (connsys_bt_rx(cd, payload, len))
+			return;
 	}
 
 	if (type == CONNSYS_STP_WIFI) {
@@ -393,7 +471,8 @@ static void stp_process_frame(struct connsys_dev *cd, const u8 *payload,
  */
 int connsys_stp_input(struct connsys_dev *cd, const u8 *buf, size_t len)
 {
-	struct stp_parser *p = &cd->stp.parser;
+	struct stp_engine *stp = &cd->stp;
+	struct stp_parser *p = &stp->parser;
 	size_t i;
 
 	for (i = 0; i < len;) {
@@ -431,10 +510,11 @@ int connsys_stp_input(struct connsys_dev *cd, const u8 *buf, size_t len)
 
 			if (!stp_type_valid(p->type) ||
 			    p->len > CONNSYS_BTIF_MAX_LEN ||
-			    ((p->hdr[0] + p->hdr[1] + p->hdr[2]) & 0xff) !=
-			    p->hdr[3]) {
-				dev_dbg_ratelimited(cd->dev,
-						    "bad STP header %02x:%02x:%02x:%02x\n",
+			    (!stp->mand_mode &&
+			     ((p->hdr[0] + p->hdr[1] + p->hdr[2]) & 0xff) !=
+			     p->hdr[3])) {
+				dev_warn_ratelimited(cd->dev,
+						     "bad STP header %02x:%02x:%02x:%02x\n",
 						    p->hdr[0], p->hdr[1], p->hdr[2],
 						    p->hdr[3]);
 				p->state = STP_RX_SYNC;
@@ -472,7 +552,7 @@ int connsys_stp_input(struct connsys_dev *cd, const u8 *buf, size_t len)
 			{
 				u16 crc = p->crc[0] | (p->crc[1] << 8);
 
-				if (crc != crc_itu_t(0, p->data, p->len)) {
+				if (!stp->mand_mode && crc != crc16(0, p->data, p->len)) {
 					dev_warn_ratelimited(cd->dev,
 							     "STP crc error on channel %u\n",
 							     p->type);

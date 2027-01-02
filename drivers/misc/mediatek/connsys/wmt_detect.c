@@ -84,6 +84,10 @@ int connsys_module_init(struct connsys_dev *cd)
 		goto out;
 	}
 
+	ret = connsys_emi_setup(cd);
+	if (ret)
+		goto out;
+
 	ret = connsys_power_on(cd);
 	if (ret)
 		goto out;
@@ -252,6 +256,10 @@ static int connsys_probe(struct platform_device *pdev)
 	cd->state = CONNSYS_POWER_OFF;
 
 	INIT_KFIFO(cd->launch_fifo);
+	INIT_KFIFO(cd->btif_rx_fifo);
+	cd->btif_rx_chunk = devm_kmalloc(&pdev->dev, CONNSYS_RX_CHUNK, GFP_KERNEL);
+	if (!cd->btif_rx_chunk)
+		return -ENOMEM;
 
 	ret = of_property_read_u32(pdev->dev.of_node, "mediatek,connsys-chip-id",
 				   &cd->chip_id);
@@ -283,6 +291,11 @@ static int connsys_probe(struct platform_device *pdev)
 	if (ret)
 		goto err_wmt;
 
+	cd->rx_wq = alloc_workqueue("connsys_rx", WQ_HIGHPRI | WQ_UNBOUND, 1);
+	if (!cd->rx_wq) {
+		ret = -ENOMEM;
+		goto err_stpwmt;
+	}
 	INIT_WORK(&cd->rx_work, connsys_rx_work);
 
 	ret = connsys_wlan_init(cd);
@@ -293,9 +306,15 @@ static int connsys_probe(struct platform_device *pdev)
 		cd->wlan_ready = true;
 	}
 
+	/*
+	 * Bluetooth hci0 is registered dynamically in connsys_boot_decision()
+	 * right after MCU firmware power-on completes so bluetoothd never
+	 * probes an unbooted MCU during early boot.
+	 */
+
 	ret = connsys_chrdevs_init(cd);
 	if (ret)
-		goto err_wlan;
+		goto err_bt;
 
 	ret = misc_register(&connsys_detect_dev);
 	if (ret) {
@@ -310,9 +329,14 @@ static int connsys_probe(struct platform_device *pdev)
 
 err_chrdevs:
 	connsys_chrdevs_exit(cd);
-err_wlan:
+err_bt:
+	if (cd->bt_ready)
+		connsys_bt_exit(cd);
 	if (cd->wlan_ready)
 		connsys_wlan_exit(cd);
+	if (cd->rx_wq)
+		destroy_workqueue(cd->rx_wq);
+err_stpwmt:
 	connsys_stpwmt_exit(cd);
 err_wmt:
 	connsys_wmt_exit(cd);
@@ -330,12 +354,16 @@ static void connsys_remove(struct platform_device *pdev)
 
 	misc_deregister(&connsys_detect_dev);
 	connsys_chrdevs_exit(cd);
+	if (cd->bt_ready)
+		connsys_bt_exit(cd);
 	if (cd->wlan_ready)
 		connsys_wlan_exit(cd);
 	connsys_stpwmt_exit(cd);
 	connsys_wmt_exit(cd);
 	connsys_stp_exit(cd);
 	connsys_module_cleanup(cd);
+	if (cd->rx_wq)
+		destroy_workqueue(cd->rx_wq);
 	connsys_unmap_resources(cd);
 	platform_set_drvdata(pdev, NULL);
 	if (connsys_instance == cd)

@@ -35,7 +35,7 @@
 
 #define CONNSYS_CTRL_TIMEOUT	(5 * HZ)
 #define CONNSYS_LAUNCH_FIFO	16
-#define CONNSYS_RX_CHUNK	256
+#define CONNSYS_RX_CHUNK	2048
 
 /* Power state machine */
 enum connsys_power_state {
@@ -119,10 +119,15 @@ struct connsys_dev {
 	bool launcher_dead;
 	bool coredump;
 	bool wlan_ready;
+	bool bt_ready;
 	unsigned int timeout_ms;
 
 	struct work_struct reset_work;
+	struct workqueue_struct *rx_wq;
 	struct work_struct rx_work;
+	DECLARE_KFIFO(btif_rx_fifo, u8, SZ_64K);
+	u8 *btif_rx_chunk;
+	unsigned long btif_last_activity;
 
 	struct stp_engine stp;
 	struct wmt_engine wmt;
@@ -152,6 +157,7 @@ int connsys_stp_init(struct connsys_dev *cd);
 void connsys_stp_exit(struct connsys_dev *cd);
 void connsys_stp_reset(struct connsys_dev *cd);
 void connsys_stp_set_barrier(struct connsys_dev *cd, bool on);
+void connsys_stp_set_mand(struct connsys_dev *cd, bool on);
 void connsys_rx_work(struct work_struct *work);
 int connsys_stp_send(struct connsys_dev *cd, u8 type, const u8 *data,
 		     size_t len);
@@ -228,5 +234,10 @@ struct net_device *connsys_wlan_netdev(struct connsys_dev *cd);
 int connsys_wlan_set_p2p_mode(struct net_device *ndev, bool enable, bool ap);
 void connsys_wlan_set_debug_level(unsigned int level);
 void connsys_wlan_rx(struct connsys_dev *cd);
+
+/* mtk_connsys_bt.c */
+int connsys_bt_init(struct connsys_dev *cd);
+void connsys_bt_exit(struct connsys_dev *cd);
+bool connsys_bt_rx(struct connsys_dev *cd, const u8 *data, size_t len);
 
 #endif /* _MTK_CONNSYS_H */
