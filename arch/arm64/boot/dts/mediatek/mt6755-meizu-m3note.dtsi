@@ -81,9 +81,9 @@
 			alloc-ranges = <0x0 0x40000000 0x0 0x60000000>;
 		};
 
-		consys-reserved {
+		consys_reserved: consys-reserved {
 			no-map;
-			size = <0x0 0x100000>;
+			size = <0x0 0x200000>;
 			alignment = <0x0 0x200000>;
 			alloc-ranges = <0x0 0x40000000 0x0 0x60000000>;
 		};
@@ -142,15 +142,15 @@
 				 <(MTK_PIN_NO(186) | 1)>, <(MTK_PIN_NO(187) | 1)>,
 				 <(MTK_PIN_NO(188) | 1)>;
 			input-enable;
-			bias-pull-up;
+			bias-pull-up = <MTK_PUPD_SET_R1R0_01>;
 		};
 		pins-clk {
 			pinmux = <(MTK_PIN_NO(179) | 1)>;
-			bias-pull-down;
+			bias-pull-down = <MTK_PUPD_SET_R1R0_01>;
 		};
 		pins-rst {
 			pinmux = <(MTK_PIN_NO(185) | 1)>;
-			bias-pull-up;
+			bias-pull-up = <MTK_PUPD_SET_R1R0_01>;
 		};
 	};
 	/*
@@ -221,19 +221,16 @@
 	};
 
 	/*
-	 * MT6351 PMIC nIRQ = GPIO150/EINT150. Force GPIO150 to input so the
-	 * mt6397-core MFD's request_threaded_irq (EINT150) succeeds: with the
-	 * corrected pinctrl base the eint gpiochip_lock_as_irq now reads real
-	 * directions and rejects an OUTPUT pin with -EIO, which aborts the whole
-	 * MFD probe (mt6397-core.c:37-42) -> no mt6351 regulators -> touch (and
-	 * everything) loses its vldo28/vio18 suppliers. input-enable sets
-	 * DIR=input on paris (pinctrl-paris.c mtk_pinconf_set INPUT_ENABLE).
+	 * MT6755 AFE <-> MT6351 MTKAIF digital audio pins (mode 1):
+	 *   GPIO149 = AUD_CLK_MOSI, GPIO150 = AUD_DAT_MOSI, GPIO151 = AUD_DAT_MISO.
+	 * PMIC nIRQ (EINT150) is mapped to virtual pin 190 in pinctrl-mtk-mt6755.h
+	 * so it never hijacks GPIO150 (AUD_DAT_MOSI).
 	 */
-	pmic_int_pins: pmic-int-pins {
-		pins-int {
-			pinmux = <(MTK_PIN_NO(150) | 0)>;
-			input-enable;
-			bias-pull-up;
+	aud_pins: aud-pins {
+		pins-aud {
+			pinmux = <(MTK_PIN_NO(149) | 1)>,
+				 <(MTK_PIN_NO(150) | 1)>,
+				 <(MTK_PIN_NO(151) | 1)>;
 		};
 	};
 
@@ -245,15 +242,15 @@
 				 <(MTK_PIN_NO(186) | 1)>, <(MTK_PIN_NO(187) | 1)>,
 				 <(MTK_PIN_NO(188) | 1)>;
 			input-enable;
-			bias-pull-up;
+			bias-pull-up = <MTK_PUPD_SET_R1R0_01>;
 		};
 		pins-clk {
 			pinmux = <(MTK_PIN_NO(179) | 1)>;
-			bias-pull-down;
+			bias-pull-down = <MTK_PUPD_SET_R1R0_01>;
 		};
 		pins-rst {
 			pinmux = <(MTK_PIN_NO(185) | 1)>;
-			bias-pull-up;
+			bias-pull-up = <MTK_PUPD_SET_R1R0_01>;
 		};
 	};
 };
@@ -656,6 +653,8 @@
 };
 
 &afe {
+	pinctrl-names = "default";
+	pinctrl-0 = <&aud_pins>;
 	status = "okay";
 };
 
@@ -693,7 +692,7 @@
 			pinmux = <(MTK_PIN_NO(103) | 1)>,
 				 <(MTK_PIN_NO(104) | 1)>;
 			input-enable;
-			bias-pull-up;
+			bias-pull-up = <MTK_PUPD_SET_R1R0_01>;
 		};
 		pins-rows {
 			pinmux = <(MTK_PIN_NO(102) | 1)>;
@@ -744,14 +743,9 @@
  */
 
 /*
- * Apply the PMIC nIRQ (GPIO150) input config at the mt6351 device's probe,
- * before mt6397-core requests EINT150 — otherwise the MFD probe aborts and no
- * regulators register. See pmic_int_pins / &pio above.
+ * PMIC nIRQ (EINT150) is routed to virtual pin 190 in pinctrl-mtk-mt6755.h
+ * so mt6397-core gets EINT150 without overriding GPIO150 (AUD_DAT_MOSI).
  */
-&pmic {
-	pinctrl-names = "default";
-	pinctrl-0 = <&pmic_int_pins>;
-};
 
 /*
  * cpufreq (r86): stock FY-bin OPP tables (mt_cpufreq.c opp_tbl_little_e1_0
@@ -770,9 +764,7 @@
 	cluster0_opp: opp-table-cluster0 {
 		compatible = "operating-points-v2";
 		opp-shared;
-		opp-156000000 { opp-hz = /bits/ 64 <156000000>; opp-microvolt = <800000>; };
-		opp-338000000 { opp-hz = /bits/ 64 <338000000>; opp-microvolt = <900000>; };
-		opp-494000000 { opp-hz = /bits/ 64 <494000000>; opp-microvolt = <937500>; };
+		/* Proven clk_div=1, cci_div=2 rows (stock opp_tbl_little_e1_0) */
 		opp-598000000 { opp-hz = /bits/ 64 <598000000>; opp-microvolt = <968750>; };
 		opp-689000000 { opp-hz = /bits/ 64 <689000000>; opp-microvolt = <1000000>; };
 		opp-819000000 { opp-hz = /bits/ 64 <819000000>; opp-microvolt = <1075000>; };
@@ -783,7 +775,7 @@
 	cluster1_opp: opp-table-cluster1 {
 		compatible = "operating-points-v2";
 		opp-shared;
-		opp-286000000 { opp-hz = /bits/ 64 <286000000>; opp-microvolt = <800000>; };
+		/* Proven clk_div=1, cci_div=2 rows (stock opp_tbl_big_e1_0) */
 		opp-663000000 { opp-hz = /bits/ 64 <663000000>; opp-microvolt = <900000>; };
 		opp-871000000 { opp-hz = /bits/ 64 <871000000>; opp-microvolt = <937500>; };
 		opp-1027000000 { opp-hz = /bits/ 64 <1027000000>; opp-microvolt = <968750>; };
@@ -795,18 +787,10 @@
 };
 
 /*
- * r88: CPU cpufreq wiring REMOVED (was &cpu0..7 clocks/opp/supplies).
- * The r86/r87 flights proved the DVFS plumbing end-to-end (policy,
- * schedutil, MT6311 Vproc 0.8-1.15 V with Vsram tracking) EXCEPT the
- * final silicon step: writes to the ARM PLL PCW field never latch
- * (CON1 reads back postdiv-only, PCW=0), so the cluster ended up on
- * the 26 MHz intermediate/garbage VCO instead of the target rate —
- * a comatose phone. Until the PCW write path is understood (FHCTL
- * HP_EN was already 0; suspect a secure-world protection or a
- * different DDS latch sequence on this silicon), the CPUs stay on
- * LK's stable 689/806 MHz. The OPP tables above are kept as the
- * verified stock reference for the next attempt; the MT6311 node
- * stays (harmless, always-on rail).
+ * Boot-time mediatek-cpufreq wiring (&cpu0..7) is temporarily disabled after
+ * r12 froze at late probe right after mtu3. Keep mt6351 vsram-proc and the
+ * OPP tables in place so we can safely inspect/test frequency transitions
+ * after MT6351 8-second hardware long-press reset is live.
  */
 
 /*
@@ -838,6 +822,7 @@
  * the connectivity stack is brought up by userspace.
  */
 &connsys {
+	memory-region = <&consys_reserved>;
 	status = "okay";
 };
 

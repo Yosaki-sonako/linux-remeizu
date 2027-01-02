@@ -6,6 +6,17 @@
 / {
 	model = "Meizu M3 Note (M681)";
 	compatible = "meizu,m681", "mediatek,mt6755";
+
+	timer {
+		/*
+		 * M681 Preloader/ATF enables CPUXGPT CLK_DIV2, so CNTVCT_EL0
+		 * genuinely increments at 13 MHz (matching CNTFRQ_EL0 and
+		 * stock M681 DTB clock-frequency = <0xc65d40>). Override the
+		 * 26 MHz workaround in mt6755.dtsi so timekeeping, PipeWire,
+		 * Bluetooth A2DP, and Wayland frame pacing run at 1.0x real time.
+		 */
+		clock-frequency = <13000000>;
+	};
 };
 
 &pio {
@@ -66,7 +77,8 @@
 
 &dsi0 {
 	status = "okay";
-	mediatek,data-rate = <960000000>;
+	/* Stock r63350_fhd_dsi_vdo_tcl_sharp_nt50358 PLL_CLOCK = 450 MHz -> 900 Mbps/lane */
+	mediatek,data-rate = <900000000>;
 
 	ports {
 		#address-cells = <1>;
@@ -81,7 +93,7 @@
 	};
 
 	panel@0 {
-		compatible = "txd,ili9885", "ilitek,ili9885";
+		compatible = "tcl,r63350-sharp", "renesas,r63350";
 		reg = <0>;
 		reset-gpios = <&pio 158 GPIO_ACTIVE_HIGH>;
 		vsp-supply = <&lcd_vsp>;
@@ -101,3 +113,11 @@
 &ovl0 {
 	mediatek,rotate-180;
 };
+
+/*
+ * M681 uses an external SM5414 switching charger; the mt6351-battery and
+ * mt6351-charger drivers flood power_supply uevents (~1800/s) and OOM
+ * systemd-udevd. Disable them until proper SM5414 support is added.
+ */
+&battery        { status = "disabled"; };
+&mt6351_charger { status = "disabled"; };

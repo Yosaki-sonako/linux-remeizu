@@ -251,6 +251,8 @@
 		apmixedsys: clock-controller@1000c000 {
 			compatible = "mediatek,mt6755-apmixedsys", "mediatek,apmixed";
 			reg = <0 0x1000c000 0 0x1000>, <0 0x10006000 0 0x1000>;
+			clocks = <&clk26m>;
+			clock-names = "clk26m";
 			#clock-cells = <1>;
 		};
 
@@ -308,6 +310,15 @@
 
 				keys {
 					compatible = "mediatek,mt6351-keys";
+					/*
+					 * Enable MT6351 hardware 8-second single-key Power
+					 * long-press reset (LP_ONEKEY=1, RST_TD=1 -> 8s).
+					 * Without mediatek,long-press-mode, mtk-pmic-keys
+					 * defaults to LP_DISABLE and clears TOP_RST_MISC,
+					 * making hard-frozen boots unrecoverable via keys.
+					 */
+					mediatek,long-press-mode = <1>;
+					power-off-time-sec = <1>;
 
 					key-power {
 						linux,keycodes = <KEY_POWER>;
@@ -497,6 +508,16 @@
 
 					mt6351_vcn18: ldo-vcn18 {
 						regulator-name = "vcn18";
+						regulator-always-on;
+					};
+
+					mt6351_vcn33_bt: ldo-vcn33-bt {
+						regulator-name = "vcn33_bt";
+						regulator-always-on;
+					};
+
+					mt6351_vcn33_wifi: ldo-vcn33-wifi {
+						regulator-name = "vcn33_wifi";
 						regulator-always-on;
 					};
 
@@ -817,11 +838,12 @@
 				      "top_sys_pll3_d4",
 				      "top_sys_pll1_d4",
 				      "top_clk26m_clk";
+			power-domains = <&spm MT6755_POWER_DOMAIN_AUDIO>;
 			status = "disabled";
 		};
 
 		mmc0: mmc@11230000 {
-			compatible = "mediatek,mt6755-mmc", "mediatek,mt6795-mmc";
+			compatible = "mediatek,mt6755-mmc", "mediatek,mt6797-mmc";
 			reg = <0 0x11230000 0 0x1000>;
 			interrupts = <GIC_SPI 79 IRQ_TYPE_LEVEL_LOW>;
 			clocks = <&infrasys CLK_INFRA_MSDC0>,
@@ -978,6 +1000,13 @@
 
 			power-domain@MT6755_POWER_DOMAIN_CONN {
 				reg = <MT6755_POWER_DOMAIN_CONN>;
+				#power-domain-cells = <0>;
+			};
+
+			power-domain@MT6755_POWER_DOMAIN_AUDIO {
+				reg = <MT6755_POWER_DOMAIN_AUDIO>;
+				clocks = <&topckgen CLK_TOP_MUX_AUDIO>;
+				clock-names = "audio";
 				#power-domain-cells = <0>;
 			};
 
@@ -1232,6 +1261,12 @@
 		mediatek,infracfg = <&infrasys>;
 		mediatek,connsys-chip-id = <0x6755>;
 		status = "disabled";
+	};
+
+	wifi_hif: wifi@180f0000 {
+		compatible = "mediatek,mt6755-wifi-hif";
+		reg = <0 0x180f0000 0 0x100>;
+		interrupts = <GIC_SPI 238 IRQ_TYPE_LEVEL_LOW>;
 	};
 
 	efuse: efuse@10206000 {
