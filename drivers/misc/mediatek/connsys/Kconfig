@@ -7,6 +7,7 @@ config MTK_CONNSYS
 	depends on CFG80211
 	select MFD_SYSCON
 	select REGMAP
+	select CRC16
 	help
 	  Say Y to enable the driver for the MediaTek CONNSYS combo
 	  connectivity subsystem found on the MT6735/MT6737M, MT6750/MT6755
