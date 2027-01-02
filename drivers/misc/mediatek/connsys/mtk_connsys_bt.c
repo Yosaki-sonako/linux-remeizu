@@ -17,7 +17,7 @@
 
 #include "connsys.h"
 
-#if IS_ENABLED(CONFIG_BT)
+#if IS_REACHABLE(CONFIG_BT)
 
 #include <net/bluetooth/bluetooth.h>
 #include <net/bluetooth/hci_core.h>
