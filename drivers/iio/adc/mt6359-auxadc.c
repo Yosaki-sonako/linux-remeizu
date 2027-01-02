@@ -409,7 +409,7 @@ static const u16 mt6353_auxadc_regs[] = {
 		[MTK_PMIC_AUXADC_REG_AUXADC_CON7]	= 0x0eb4,	\
 		[MTK_PMIC_AUXADC_REG_AUXADC_IMP0]	= 0x0ef6,	\
 		[MTK_PMIC_AUXADC_REG_AUXADC_IMP1]	= 0x0ef8,	\
-		[MTK_PMIC_AUXADC_REG_TOP_CKPDN_CON2]	= 0x0248,	\
+		[MTK_PMIC_AUXADC_REG_TOP_CKPDN_CON2]	= 0x0246,	\
 	}
 
 static const struct mtk_pmic_auxadc_data mt6351_auxadc_data = {
