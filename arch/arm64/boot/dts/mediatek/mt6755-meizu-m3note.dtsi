@@ -792,69 +792,12 @@
 	};
 };
 
-&cpu0 {
-	clocks = <&infrasys CLK_INFRA_CA53SEL_LL>, <&clk26m>;
-	clock-names = "cpu", "intermediate";
-	operating-points-v2 = <&cluster0_opp>;
-	proc-supply = <&mt6311_vdvfs>;
-	sram-supply = <&mt6351_vsram_proc>;
-};
-
-&cpu1 {
-	clocks = <&infrasys CLK_INFRA_CA53SEL_LL>, <&clk26m>;
-	clock-names = "cpu", "intermediate";
-	operating-points-v2 = <&cluster0_opp>;
-	proc-supply = <&mt6311_vdvfs>;
-	sram-supply = <&mt6351_vsram_proc>;
-};
-
-&cpu2 {
-	clocks = <&infrasys CLK_INFRA_CA53SEL_LL>, <&clk26m>;
-	clock-names = "cpu", "intermediate";
-	operating-points-v2 = <&cluster0_opp>;
-	proc-supply = <&mt6311_vdvfs>;
-	sram-supply = <&mt6351_vsram_proc>;
-};
-
-&cpu3 {
-	clocks = <&infrasys CLK_INFRA_CA53SEL_LL>, <&clk26m>;
-	clock-names = "cpu", "intermediate";
-	operating-points-v2 = <&cluster0_opp>;
-	proc-supply = <&mt6311_vdvfs>;
-	sram-supply = <&mt6351_vsram_proc>;
-};
-
-&cpu4 {
-	clocks = <&infrasys CLK_INFRA_CA53SEL_L>, <&apmixedsys CLK_APMIXED_MAINPLL>;
-	clock-names = "cpu", "intermediate";
-	operating-points-v2 = <&cluster1_opp>;
-	proc-supply = <&mt6311_vdvfs>;
-	sram-supply = <&mt6351_vsram_proc>;
-};
-
-&cpu5 {
-	clocks = <&infrasys CLK_INFRA_CA53SEL_L>, <&apmixedsys CLK_APMIXED_MAINPLL>;
-	clock-names = "cpu", "intermediate";
-	operating-points-v2 = <&cluster1_opp>;
-	proc-supply = <&mt6311_vdvfs>;
-	sram-supply = <&mt6351_vsram_proc>;
-};
-
-&cpu6 {
-	clocks = <&infrasys CLK_INFRA_CA53SEL_L>, <&apmixedsys CLK_APMIXED_MAINPLL>;
-	clock-names = "cpu", "intermediate";
-	operating-points-v2 = <&cluster1_opp>;
-	proc-supply = <&mt6311_vdvfs>;
-	sram-supply = <&mt6351_vsram_proc>;
-};
-
-&cpu7 {
-	clocks = <&infrasys CLK_INFRA_CA53SEL_L>, <&apmixedsys CLK_APMIXED_MAINPLL>;
-	clock-names = "cpu", "intermediate";
-	operating-points-v2 = <&cluster1_opp>;
-	proc-supply = <&mt6311_vdvfs>;
-	sram-supply = <&mt6351_vsram_proc>;
-};
+/*
+ * Boot-time mediatek-cpufreq wiring (&cpu0..7) is temporarily disabled after
+ * r12 froze at late probe right after mtu3. Keep mt6351 vsram-proc and the
+ * OPP tables in place so we can safely inspect/test frequency transitions
+ * after MT6351 8-second hardware long-press reset is live.
+ */
 
 /*
  * Mali-T860MP2 GPU (MT6755, M3 Note M681/L681).

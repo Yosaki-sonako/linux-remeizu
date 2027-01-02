@@ -310,6 +310,15 @@
 
 				keys {
 					compatible = "mediatek,mt6351-keys";
+					/*
+					 * Enable MT6351 hardware 8-second single-key Power
+					 * long-press reset (LP_ONEKEY=1, RST_TD=1 -> 8s).
+					 * Without mediatek,long-press-mode, mtk-pmic-keys
+					 * defaults to LP_DISABLE and clears TOP_RST_MISC,
+					 * making hard-frozen boots unrecoverable via keys.
+					 */
+					mediatek,long-press-mode = <1>;
+					power-off-time-sec = <1>;
 
 					key-power {
 						linux,keycodes = <KEY_POWER>;
