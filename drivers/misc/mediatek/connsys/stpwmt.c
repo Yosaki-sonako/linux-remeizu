@@ -99,6 +99,13 @@ void connsys_boot_decision(struct connsys_dev *cd, bool run_boot)
 		connsys_wmt_power_on(cd);
 	mutex_unlock(&cd->lock);
 
+	if (cd->pwr_on_done && !cd->bt_ready) {
+		if (!connsys_bt_init(cd))
+			cd->bt_ready = true;
+		else
+			dev_warn(cd->dev, "Bluetooth hci0 registration failed\n");
+	}
+
 	cd->boot_done = true;
 }
 

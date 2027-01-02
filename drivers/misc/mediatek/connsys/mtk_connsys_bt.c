@@ -78,7 +78,15 @@ static size_t connsys_bt_payload_len(u8 pkt_type, const u8 *hdr)
 bool connsys_bt_rx(struct connsys_dev *cd, const u8 *data, size_t len)
 {
 	struct connsys_bt *bt = &connsys_bt;
+	static unsigned int bt_rx_log;
 	size_t i = 0;
+
+	if (bt_rx_log < 16) {
+		bt_rx_log++;
+		dev_info(cd->dev, "BT HCI RX[%u] (%zu B, open=%d): %*ph\n",
+			 bt_rx_log, len, READ_ONCE(bt->open),
+			 (int)min_t(size_t, len, 16), data);
+	}
 
 	if (!bt->hdev || !READ_ONCE(bt->open))
 		return false;
@@ -170,6 +178,9 @@ static int connsys_bt_open(struct hci_dev *hdev)
 	if (ret)
 		return ret;
 
+	/* Let the CONNSYS BT subsystem finish bringing up its HCI mailbox */
+	msleep(20);
+
 	mutex_lock(&bt->rx_lock);
 	connsys_bt_rx_reset_locked(bt);
 	connsys_stp_flush(bt->cd, CONNSYS_STP_BT);
@@ -224,6 +235,17 @@ static int connsys_bt_send_frame(struct hci_dev *hdev, struct sk_buff *skb)
 
 	buf[0] = pkt_type;
 	memcpy(buf + 1, skb->data, skb->len);
+
+	{
+		static unsigned int bt_tx_log;
+
+		if (bt_tx_log < 16) {
+			bt_tx_log++;
+			dev_info(bt->cd->dev, "BT HCI TX[%u] (%zu B): %*ph\n",
+				 bt_tx_log, total,
+				 (int)min_t(size_t, total, 16), buf);
+		}
+	}
 
 	for (tries = 0; tries < 50; tries++) {
 		ret = connsys_stp_send(bt->cd, CONNSYS_STP_BT, buf, total);

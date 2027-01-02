@@ -22,13 +22,8 @@
 	pinctrl-0 = <&lcd_bias_enp_pin>, <&lcd_bias_enn_pin>;
 };
 
-&lcd_vsp {
-	regulator-always-on;
-};
-
 &lcd_vsn {
 	enable-gpios = <&pio 7 GPIO_ACTIVE_HIGH>;
-	regulator-always-on;
 };
 
 &i2c1 {
@@ -65,33 +60,48 @@
 	};
 };
 
-/*
- * M681 units with R63350/NT50358 VDO panels do not match the ili9885 DSI
- * panel node. Disable the mediatek-drm display pipeline so LK's running
- * scanout at 0x99be0000 (verified via atag,videolfb and excluded from System
- * RAM by LK) is inherited cleanly by simpledrm + fbcon.
- */
-/ {
-	framebuffer@99be0000 {
-		compatible = "simple-framebuffer";
-		reg = <0x0 0x99be0000 0x0 0x007f8000>;
-		width = <1080>;
-		height = <1920>;
-		stride = <4352>;
-		format = "a8r8g8b8";
+&mipi_tx0 {
+	status = "okay";
+};
+
+&dsi0 {
+	status = "okay";
+	/* Stock r63350_fhd_dsi_vdo_tcl_sharp_nt50358 PLL_CLOCK = 450 MHz -> 900 Mbps/lane */
+	mediatek,data-rate = <900000000>;
+
+	ports {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		port@1 {
+			reg = <1>;
+			dsi0_out: endpoint {
+				remote-endpoint = <&panel_in>;
+			};
+		};
+	};
+
+	panel@0 {
+		compatible = "tcl,r63350-sharp", "renesas,r63350";
+		reg = <0>;
+		reset-gpios = <&pio 158 GPIO_ACTIVE_HIGH>;
+		vsp-supply = <&lcd_vsp>;
+		vsn-supply = <&lcd_vsn>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&lcm_rst_pin>;
+		backlight = <&backlight>;
+
+		port {
+			panel_in: endpoint {
+				remote-endpoint = <&dsi0_out>;
+			};
+		};
 	};
 };
 
-&mipi_tx0 { status = "disabled"; };
-&dsi0     { status = "disabled"; };
-&ovl0     { status = "disabled"; };
-&rdma0    { status = "disabled"; };
-&color0   { status = "disabled"; };
-&ccorr0   { status = "disabled"; };
-&aal0     { status = "disabled"; };
-&gamma0   { status = "disabled"; };
-&dither0  { status = "disabled"; };
-&mutex    { status = "disabled"; };
+&ovl0 {
+	mediatek,rotate-180;
+};
 
 /*
  * M681 uses an external SM5414 switching charger; the mt6351-battery and

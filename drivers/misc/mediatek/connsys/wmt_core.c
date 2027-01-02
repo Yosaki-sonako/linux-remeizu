@@ -228,6 +228,18 @@ static const u8 wmt_patch_p_addr_evt[] = {
  */
 int connsys_wmt_send(struct connsys_dev *cd, const u8 *cmd, size_t len)
 {
+	struct wmt_engine *w = &cd->wmt;
+
+	/*
+	 * Discard any stale unsolicited WMT event (e.g. opcode 0x16 async MCU
+	 * notification) before issuing a new synchronous command so the reply
+	 * cannot be shifted off-by-one.
+	 */
+	spin_lock_bh(&w->evt_lock);
+	w->evt_valid = false;
+	w->evt_len = 0;
+	spin_unlock_bh(&w->evt_lock);
+
 	return connsys_stp_send(cd, CONNSYS_STP_WMT, cmd, len);
 }
 
@@ -267,6 +279,31 @@ int connsys_wmt_recv(struct connsys_dev *cd, u8 *buf, size_t len,
 	spin_unlock_bh(&w->evt_lock);
 
 	return ret;
+}
+
+static int connsys_wmt_recv_opcode(struct connsys_dev *cd, u8 opcode,
+				   u8 *buf, size_t len, unsigned long timeout)
+{
+	unsigned long deadline = jiffies + timeout;
+	int ret;
+
+	for (;;) {
+		unsigned long rem = time_before(jiffies, deadline) ?
+				    deadline - jiffies : 0;
+		if (!rem)
+			return 0;
+
+		ret = connsys_wmt_recv(cd, buf, len, rem);
+		if (ret <= 0)
+			return ret;
+
+		if (ret >= 2 && buf[0] == 0x02 && buf[1] == opcode)
+			return ret;
+
+		dev_info(cd->dev,
+			 "WMT skipping unsolicited event (want 0x%02x, got %d B): %*ph\n",
+			 opcode, ret, min(ret, 24), buf);
+	}
 }
 
 void connsys_wmt_abort(struct connsys_dev *cd)
@@ -339,7 +376,10 @@ int connsys_wmt_send_script(struct connsys_dev *cd,
 		if (ret < 0)
 			return ret;
 
-		ret = connsys_wmt_recv(cd, evt, sizeof(evt),
+		ret = (script[i].cmd_len >= 2) ?
+		      connsys_wmt_recv_opcode(cd, script[i].cmd[1], evt,
+					      sizeof(evt), CONNSYS_CTRL_TIMEOUT) :
+		      connsys_wmt_recv(cd, evt, sizeof(evt),
 				       CONNSYS_CTRL_TIMEOUT);
 		if (ret <= 0) {
 			dev_err(cd->dev, "WMT %s: no event (%d)\n",
@@ -405,7 +445,8 @@ int connsys_wmt_reg_write(struct connsys_dev *cd, u32 addr, u32 val,
 	if (ret < 0)
 		return ret;
 
-	ret = connsys_wmt_recv(cd, evt, sizeof(evt), CONNSYS_CTRL_TIMEOUT);
+	ret = connsys_wmt_recv_opcode(cd, 0x08, evt, sizeof(evt),
+				      CONNSYS_CTRL_TIMEOUT);
 	if (ret <= 0) {
 		dev_err(cd->dev, "WMT reg %s: no event\n", name);
 		return ret ?: -ETIMEDOUT;
@@ -690,7 +731,8 @@ static int connsys_wmt_query_stp(struct connsys_dev *cd)
 	if (ret < 0)
 		return ret;
 
-	ret = connsys_wmt_recv(cd, evt, sizeof(evt), CONNSYS_CTRL_TIMEOUT);
+	ret = connsys_wmt_recv_opcode(cd, 0x04, evt, sizeof(evt),
+				      CONNSYS_CTRL_TIMEOUT);
 	if (ret <= 0) {
 		dev_err(cd->dev, "MCU does not answer the STP query\n");
 		return ret ?: -ETIMEDOUT;
@@ -907,7 +949,8 @@ static int connsys_wmt_func_ctrl(struct connsys_dev *cd, unsigned int func,
 	if (ret < 0)
 		return ret;
 
-	ret = connsys_wmt_recv(cd, evt, sizeof(evt), CONNSYS_CTRL_TIMEOUT);
+	ret = connsys_wmt_recv_opcode(cd, 0x06, evt, sizeof(evt),
+				      CONNSYS_CTRL_TIMEOUT);
 	if (ret < 5) {
 		dev_err(cd->dev, "WMT func %u %s: bad/timeout event (%d)\n",
 			func, on ? "on" : "off", ret);

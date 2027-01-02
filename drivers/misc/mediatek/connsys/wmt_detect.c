@@ -297,11 +297,11 @@ static int connsys_probe(struct platform_device *pdev)
 		cd->wlan_ready = true;
 	}
 
-	ret = connsys_bt_init(cd);
-	if (ret)
-		dev_warn(&pdev->dev, "Bluetooth hci0 not registered: %d\n", ret);
-	else
-		cd->bt_ready = true;
+	/*
+	 * Bluetooth hci0 is registered dynamically in connsys_boot_decision()
+	 * right after MCU firmware power-on completes so bluetoothd never
+	 * probes an unbooted MCU during early boot.
+	 */
 
 	ret = connsys_chrdevs_init(cd);
 	if (ret)
