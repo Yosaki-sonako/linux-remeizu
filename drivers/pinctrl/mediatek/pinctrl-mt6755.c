@@ -797,6 +797,7 @@ static const unsigned int mt6755_pull_type[] = {
 	MTK_PULL_PUPD_R1R0_TYPE,	/* 187 */
 	MTK_PULL_PUPD_R1R0_TYPE,	/* 188 */
 	MTK_PULL_PUPD_R1R0_TYPE,	/* 189 */
+	0,	/* 190: virtual EINT150 (PMIC nIRQ) */
 };
 
 static_assert(ARRAY_SIZE(mt6755_pull_type) == ARRAY_SIZE(mtk_pins_mt6755));

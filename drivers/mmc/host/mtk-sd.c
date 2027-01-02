@@ -721,6 +721,7 @@ static const struct of_device_id msdc_of_ids[] = {
 	{ .compatible = "mediatek,mt2712-mmc", .data = &mt2712_compat},
 	{ .compatible = "mediatek,mt6735-mmc", .data = &mt6735_compat },
 	{ .compatible = "mediatek,mt6735m-mmc", .data = &mt6735_compat },
+	{ .compatible = "mediatek,mt6755-mmc", .data = &mt6797_compat },
 	{ .compatible = "mediatek,mt6779-mmc", .data = &mt6779_compat},
 	{ .compatible = "mediatek,mt6795-mmc", .data = &mt6795_compat},
 	{ .compatible = "mediatek,mt6797-mmc", .data = &mt6797_compat},

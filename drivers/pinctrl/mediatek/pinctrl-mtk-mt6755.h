@@ -1492,7 +1492,7 @@ static struct mtk_pin_desc mtk_pins_mt6755[] = {
 	),
 	MTK_PIN(
 		150, "GPIO150",
-		MTK_EINT_FUNCTION(0, 150),
+		MTK_EINT_FUNCTION(EINT_NA, EINT_NA),
 		DRV_GRP2,
 		MTK_FUNCTION(0, "GPIO150"),
 		MTK_FUNCTION(1, "AUD_DAT_MOSI"),
@@ -1784,6 +1784,17 @@ static struct mtk_pin_desc mtk_pins_mt6755[] = {
 		MTK_FUNCTION(0, "GPIO189"),
 		MTK_FUNCTION(1, "MSDC0_DSL"),
 		MTK_FUNCTION(7, "DBG_MON_A64")
+	),
+	/*
+	 * Virtual pin 190: internal PMIC nIRQ (EINT150). Using eint_m = 1
+	 * (funcs[1].name == NULL) makes mtk_is_virt_gpio() return true so
+	 * requesting EINT150 never touches physical GPIO150 (AUD_DAT_MOSI).
+	 */
+	MTK_PIN(
+		190, "GPIO190",
+		MTK_EINT_FUNCTION(1, 150),
+		DRV_GRP4,
+		MTK_FUNCTION(0, "GPIO190")
 	),
 };
 
